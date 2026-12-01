@@ -11,7 +11,11 @@
 // showing those masters (utils/linkedCards), each where it sat, in its deck
 // as it was. Edits on them are edits on the masters.
 
-import { lockChains } from './chainLock'
+import { lockChains, shownAs } from './chainLock'
+import { liveLocks, lockOf } from './deckLock'
+import { openDeckOf, rowOf } from './primaryCard'
+import { isPutAway } from './deckTree'
+import { DECK_TOUCH_TOLERANCE, deckTouchRect, rectsTouch } from '../hooks/useCardDecks'
 import { useBoardsStore, type ProjectGroup } from '../store/boardsStore'
 import { useFreeNodeStore, type FreeNodeData } from '../store/freeNodeStore'
 import { isUndoRestoring, useUndoCoordinator } from '../store/undoCoordinator'
@@ -22,7 +26,7 @@ import { matchedPlaces } from './chartMatch'
 import { linkedHeight, makeLinkedCard, masterOf } from './linkedCards'
 import { markNew } from './newCards'
 import { newGroupId, type FactionGroup } from './factionGroups'
-import type { StorylineData } from './storyline'
+import type { StoryDot, StorylineData } from './storyline'
 import { play, setChartMotion } from './chartMotion'
 import { flushSync } from 'react-dom'
 import { useCanvasStore } from '../store/canvasStore'
@@ -159,8 +163,86 @@ function chartFrom(nodeId: string, cardsOf: CardsOfDots) {
   // A shown chart is its linked cards only (Brian 2026-11-09: "anything
   // that's on there needs a link"), its linked decks' cards included; a card
   // that is not a link never joins because it sits touching or under one.
-  const keep = (id: string) => !d.chartCard || !!byId.get(id)?.linkOf
-  const on = new Map([...cardsOf(d, new Set(d.dots.map(p => p.id)))].filter(([id]) => keep(id)))
+  // Two things more go with a dot of a shown chart:
+  // - A linked deck whole. The cards that go with a dot (cardsOf) are its
+  //   card's closed deck, or its open deck only while that card is the
+  //   primary card of the row as drawn. A linked deck lying over other
+  //   cards (its own masters, a deck brought in beside it) is one row with
+  //   them under another primary card, and one whose front card is locked
+  //   apart from the rest is no row at all; folding then took the dot's
+  //   card alone: the rest of the deck stayed on the canvas, cut off from
+  //   it, and the chart came back without them. So the linked cards in its
+  //   row, under its lock and touching it go with it, whichever card is
+  //   primary and whatever is locked.
+  // - A card that is not a link, linked to a dot by hand, with its deck: it
+  //   is kept by its own id, as on a storyline never folded. It stays where
+  //   it is, and the chart comes back with linked cards of it and its deck.
+  const shown = !!d.chartCard
+  const nodes = useFreeNodeStore.getState().nodes
+  // Each card that is, or as a closed deck holds, a card linked to a dot,
+  // with the storylines those dots are on: it goes with its own dot.
+  const held = new Map<string, Set<string>>()
+  for (const [nid, m] of Object.entries(nodes)) for (const p of m.storyline?.dots ?? []) for (const c of p.cards ?? []) {
+    const f = shownAs(c, byId)
+    held.set(f, (held.get(f) ?? new Set()).add(nid))
+  }
+  const live = liveLocks(groups)
+  const under = (ids: Set<string>, ok: (g: ProjectGroup) => boolean) => {
+    for (let grew = true; grew;) {
+      grew = false
+      for (const g of groups) if (!ids.has(g.id) && !g.pin && g.deckAnchorId && ids.has(g.deckAnchorId) && ok(g)) { ids.add(g.id); grew = true }
+    }
+  }
+  // Touching, as decks judge it, between linked cards seen on the canvas.
+  const zoom = useCanvasStore.getState().zoom
+  const boards = useBoardsStore.getState().boards
+  const rects = new Map<string, ReturnType<typeof deckTouchRect>>()
+  const rectOf = (g: ProjectGroup) => { if (!rects.has(g.id)) rects.set(g.id, deckTouchRect(g, boards, zoom)); return rects.get(g.id)! }
+  const elsewhere = (id: string) => [...(held.get(id) ?? [])].some(x => x !== nodeId)
+  const loose = (o: ProjectGroup | undefined): o is ProjectGroup => !!o?.linkOf && !o.pin && !held.has(o.id)
+  const touching = (from: string): string[] => {
+    const out = new Set([from])
+    for (let line = [from]; line.length;) {
+      const next: string[] = []
+      for (const id of line) {
+        const ra = rectOf(byId.get(id)!)
+        if (!ra) continue
+        for (const o of groups) {
+          if (out.has(o.id) || !loose(o) || isPutAway(o)) continue
+          const rb = rectOf(o)
+          if (rb && rectsTouch(ra, rb, DECK_TOUCH_TOLERANCE)) { out.add(o.id); next.push(o.id) }
+        }
+      }
+      line = next
+    }
+    out.delete(from)
+    return [...out]
+  }
+  const dotCards = (p: StoryDot): string[] => {
+    const base = [...cardsOf(d, new Set([p.id])).keys()]
+    if (!shown) return base
+    const hand = new Set<string>()
+    const linked = new Set<string>()
+    for (const c of p.cards ?? []) {
+      const g = byId.get(c)
+      if (!g) continue
+      const f = shownAs(c, byId)
+      if (!g.linkOf) { hand.add(f); openDeckOf(f).forEach(m => hand.add(m)); continue }
+      const front = byId.get(f)
+      if (!front || front.pin) continue
+      const lock = lockOf(front, live)
+      const mates = [...(rowOf(f) ?? []), ...touching(f), ...(lock ? groups.filter(o => o.deckLock === lock).map(o => o.id) : [])]
+      // Lying with a card of another storyline, it is left as it was.
+      if (mates.some(m => elsewhere(m) || (rowOf(m) ?? []).some(elsewhere))) continue
+      for (const m of mates) if (loose(byId.get(m))) linked.add(m)
+    }
+    under(hand, g => !g.linkOf)
+    under(linked, g => !!g.linkOf)
+    return [...new Set([...base.filter(id => byId.get(id)?.linkOf || hand.has(id)), ...linked])]
+  }
+  const perDot = new Map(d.dots.map(p => [p.id, dotCards(p)]))
+  const on = new Map<string, { x: number; y: number }>()
+  for (const ids of perDot.values()) for (const id of ids) { const g = byId.get(id); if (g && !on.has(id)) on.set(id, { x: g.originX, y: g.originY }) }
   if (on.size === 0) return null
   const master = (id: string) => masterOf(groups, id)
   const onMasters = new Set([...on.keys()].map(master))
@@ -189,7 +271,7 @@ function chartFrom(nodeId: string, cardsOf: CardsOfDots) {
   for (const p of [...d.dots].sort((a, b) => a.y - b.y || a.x - b.x)) {
     if (!p.cards?.length) continue
     const lead = p.cards.map(master)
-    const rest = [...cardsOf(d, new Set([p.id])).keys()].filter(keep).map(master)
+    const rest = (perDot.get(p.id) ?? []).map(master)
     const cards = [...new Set([...lead, ...rest])].filter(c => !tiered.has(c))
     cards.forEach(c => tiered.add(c))
     if (cards.length) tiers.push({ dot: p.id, title: p.title ?? '', cards })
@@ -456,7 +538,8 @@ export function matchChart(cardId: string, cardsOf: CardsOfDots, dry = false): n
     const g = got.byId.get(id)
     const m = masterOf(bs.groups, id)
     const p = next.get(m)
-    if (!g || !p || done.has(m)) continue
+    // (A card that is not a link, on a dot by hand, is read, never moved.)
+    if (!g || !g.linkOf || !p || done.has(m)) continue
     done.add(m)
     patch.set(id, {
       originX: got.n.x + p.dx, originY: got.n.y + p.dy,

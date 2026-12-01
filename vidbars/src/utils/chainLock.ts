@@ -31,10 +31,10 @@ const isClosedDeck = isShut
  *  fronts (its front card first), and each open row of touching cards a
  *  linked card is in, unless the row holds a card linked to a dot off the
  *  chain (that one is the other chain's to close). */
-export function chainDecks(nodeId: string, dotId: string): { closed: string[][]; open: string[][] } {
+export function chainDecks(nodeId: string, dotId: string): { closed: string[][]; open: string[][]; around: Map<string, string[]> } {
   const nodes = useFreeNodeStore.getState().nodes
   const d = nodes[nodeId]?.storyline
-  if (!d?.dots) return { closed: [], open: [] }
+  if (!d?.dots) return { closed: [], open: [], around: new Map() }
   const chain = downstream(d, dotId)
   const mine = new Set<string>(), elsewhere = new Set<string>()
   for (const [nid, n] of Object.entries(nodes)) for (const p of n.storyline?.dots ?? []) for (const c of p.cards ?? []) {
@@ -44,6 +44,10 @@ export function chainDecks(nodeId: string, dotId: string): { closed: string[][];
   const groups = useBoardsStore.getState().groups
   const byId = new Map(groups.map(g => [g.id, g]))
   const closed: string[][] = [], open: string[][] = []
+  // A closed deck whose front card is also in an open row (it fronts both:
+  // its own deck stayed closed when the bigger one opened): that row, by
+  // the deck's front card, when the chain owns the row.
+  const around = new Map<string, string[]>()
   const seen = new Set<string>()
   for (const c of mine) {
     const f = shownAs(c, byId)
@@ -54,6 +58,8 @@ export function chainDecks(nodeId: string, dotId: string): { closed: string[][];
       seen.add(f)
       const kids = putAwayUnder(f, groups).map(g => g.id)
       if (kids.length) closed.push([f, ...kids])
+      const row = rowOf(f)
+      if (kids.length && row && row.length > 1 && !row.some(m => elsewhere.has(m) && !mine.has(m))) around.set(f, row)
       continue
     }
     const row = rowOf(f)
@@ -61,7 +67,7 @@ export function chainDecks(nodeId: string, dotId: string): { closed: string[][];
     seen.add(row[0])
     if (!row.some(m => elsewhere.has(m) && !mine.has(m))) open.push(row)
   }
-  return { closed, open }
+  return { closed, open, around }
 }
 
 /** Every card on base dot `dotId`'s chain, as the locks they take
@@ -76,8 +82,12 @@ export function chainLocks(nodeId: string, dotId: string): Map<string, string[]>
   const groups = useBoardsStore.getState().groups
   const byId = new Map(groups.map(g => [g.id, g]))
   const taken = new Set<string>()
-  const { closed, open } = chainDecks(nodeId, dotId)
-  for (const ids of [...closed, ...open]) {
+  const { closed, open, around } = chainDecks(nodeId, dotId)
+  // A closed deck standing in an open row takes the row's lock, as one
+  // deck with it. Locked on its own, its front card was cut off from the
+  // rest of its own open deck (locked decks join nothing they touch): the
+  // row stopped being a deck, and a chart folded without those cards.
+  for (const ids of [...closed.map(c => around.get(c[0]) ?? c), ...open]) {
     const all = expandWithNestedMembers(ids, groups).filter(id => !taken.has(id))
     all.forEach(id => taken.add(id))
     if (all.length) out.set(ids[0], all)
