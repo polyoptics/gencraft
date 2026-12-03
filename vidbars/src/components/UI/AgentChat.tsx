@@ -116,7 +116,8 @@ const Agents: React.FC<{ box: ChatBox; shown: string }> = ({ box, shown }) => {
   const claudeBusy = useAgentChat(s => !!s.busy[box.id])
   const scanning = useKreaBots(s => s.scanning)
   // The order follows the bots' activity at Krea; it changes only when that is read afresh (↻).
-  const { main, rare } = React.useMemo(() => botsByUse(bots, use), [bots, use])
+  const rank = useKreaBots(s => s.rank)
+  const { main, rare } = React.useMemo(() => botsByUse(bots, use, rank), [bots, use, rank])
   // A link to a group chat being pasted in: the foot line turns to a box for it.
   const [adding, setAdding] = React.useState(false)
   const [link, setLink] = React.useState('')
@@ -192,7 +193,7 @@ const Agents: React.FC<{ box: ChatBox; shown: string }> = ({ box, shown }) => {
         {/* The rarely used bots: one line that is always there, lit while its list is open. */}
         {rare.length > 0 && (
           <button data-agent-rare aria-pressed={rareOpen} onClick={() => setRareOpen(!rareOpen)}
-            title="Bots with no activity in your Krea chats in the last 30 days. Click to show or hide them."
+            title={rank ? `Everybody below the top ${rank.top} in the ranking ${rank.by || 'a bot'} gave of the bots' activity at Krea. Click to show or hide them.` : 'Bots with no activity in your Krea chats in the last 30 days. Click to show or hide them.'}
             style={{ ...rowStyle(false), height: 24, marginTop: 5, fontSize: 9, letterSpacing: 0.8, color: rareOpen ? '#fff' : DIM, background: rareOpen ? LIT_BG : 'rgba(255,255,255,0.035)', boxShadow: rareOpen ? `inset 0 0 0 1px ${LIT_LINE}` : 'none' }}>
             <span style={{ flex: 1 }}>RARELY USED</span><span>{rare.length}</span><span style={{ fontSize: 10 }}>▾</span>
           </button>

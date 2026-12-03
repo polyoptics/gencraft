@@ -45,6 +45,25 @@ export interface BotUse {
   last: number
 }
 
+/** A ranking of the bots by activity, as a bot at Krea gave it. */
+export interface BotRank {
+  /** Who gave it. */
+  by: string
+  /** When, ISO. */
+  at: string
+  /** Bot names, most active first. */
+  names: string[]
+  /** How many from the top stay on the main list. */
+  top: number
+}
+
+function rankOf(v: unknown): BotRank | null {
+  const r = v as Partial<BotRank> | null
+  if (!r || !Array.isArray(r.names) || typeof r.at !== 'string') return null
+  const names = r.names.filter((n): n is string => typeof n === 'string')
+  return names.length ? { by: typeof r.by === 'string' ? r.by : '', at: r.at, names, top: typeof r.top === 'number' && r.top > 0 ? Math.round(r.top) : 8 } : null
+}
+
 interface KreaBotsState {
   /** The artist's own first, then the workspace's. */
   bots: KreaBot[]
@@ -55,6 +74,11 @@ interface KreaBotsState {
    *  gives no totals, so it is counted from the messages of the chats
    *  known here: the group chats added, and the bots' own chats opened here. */
   use: Record<string, BotUse>
+  /** The bots ranked by a bot at Krea that was asked to (Brian 2026-12-03:
+   *  "ask Biscuit to rank the bots' activity and then keep the top 6 or 8
+   *  bots in one group and everybody else in another"). When there is one
+   *  it decides the order, ahead of the counting above. Kept. */
+  rank: BotRank | null
   /** How far each chat has been read, by chat id: its newest message counted. Kept. */
   seen: Record<string, number>
   /** The bots' own chats at Krea opened from here, by chat id. Kept. */
@@ -111,7 +135,7 @@ function kept(): KreaBot[] {
 export const GROUP_COLOR = '#7c8cf8'
 
 const MORE_KEY = 'vidbars.kreaBots.more'
-type Kept = { groups: KreaGroup[]; use: Record<string, BotUse>; seen: Record<string, number>; chats: string[]; rareOpen: boolean }
+type Kept = { groups: KreaGroup[]; use: Record<string, BotUse>; rank: BotRank | null; seen: Record<string, number>; chats: string[]; rareOpen: boolean }
 function keptMore(): Kept {
   try {
     const v = JSON.parse(localStorage.getItem(MORE_KEY) || 'null') ?? {}
@@ -119,19 +143,28 @@ function keptMore(): Kept {
     return {
       groups: Array.isArray(v.groups) ? v.groups.filter((g: KreaGroup) => g && typeof g.id === 'string' && typeof g.name === 'string') : [],
       use: v.act && typeof v.act === 'object' ? Object.fromEntries(Object.entries(v.act as Record<string, BotUse>).filter(([, u]) => u && typeof u.n === 'number' && typeof u.last === 'number')) : {},
+      rank: rankOf(v.rank),
       seen: v.seen && typeof v.seen === 'object' ? Object.fromEntries(Object.entries(v.seen as Record<string, number>).filter(([, n]) => typeof n === 'number')) : {},
       chats: Array.isArray(v.chats) ? v.chats.filter((c: unknown) => typeof c === 'string') : [],
       rareOpen: v.rareOpen === true,
     }
-  } catch { return { groups: [], use: {}, seen: {}, chats: [], rareOpen: false } }
+  } catch { return { groups: [], use: {}, rank: null, seen: {}, chats: [], rareOpen: false } }
 }
 
 export const useKreaBots = create<KreaBotsState>(() => ({ bots: kept(), ...keptMore(), scanning: false, disconnected: false, loading: false, error: '', status: {}, activity: {} }))
 
 useKreaBots.subscribe((s, was) => {
-  if (s.groups === was.groups && s.use === was.use && s.seen === was.seen && s.chats === was.chats && s.rareOpen === was.rareOpen) return
-  try { localStorage.setItem(MORE_KEY, JSON.stringify({ groups: s.groups, act: s.use, seen: s.seen, chats: s.chats, rareOpen: s.rareOpen })) } catch { /* private window */ }
+  if (s.groups === was.groups && s.use === was.use && s.rank === was.rank && s.seen === was.seen && s.chats === was.chats && s.rareOpen === was.rareOpen) return
+  try { localStorage.setItem(MORE_KEY, JSON.stringify({ groups: s.groups, act: s.use, rank: s.rank, seen: s.seen, chats: s.chats, rareOpen: s.rareOpen })) } catch { /* private window */ }
 })
+
+// The ranking that comes with VidBars (public/krea-rank.json: the last one a
+// bot was asked for), taken when it is newer than the one kept here.
+void fetch('/krea-rank.json').then(r => r.ok ? r.json() : null).then(v => {
+  const rank = rankOf(v)
+  const had = useKreaBots.getState().rank
+  if (rank && (!had || rank.at > had.at)) useKreaBots.setState({ rank })
+}).catch(() => { /* none: the counting decides */ })
 
 export const botById = (id: string): KreaBot | undefined => useKreaBots.getState().bots.find(b => b.id === id)
 export const groupById = (id: string): KreaGroup | undefined => useKreaBots.getState().groups.find(g => g.id === id)
@@ -152,7 +185,15 @@ const score = (u: BotUse | undefined, now: number): number => !u ? 0 : u.n * (no
 /** The bots in the order they are listed: most active at Krea first (the
  *  artist's own ahead where it is even), and apart from them the rarely
  *  used ones. With nothing read from Krea yet, nobody is put away. */
-export function botsByUse(bots: KreaBot[], use: Record<string, BotUse>, now = Date.now()): { main: KreaBot[]; rare: KreaBot[] } {
+export function botsByUse(bots: KreaBot[], use: Record<string, BotUse>, rank: BotRank | null = null, now = Date.now()): { main: KreaBot[]; rare: KreaBot[] } {
+  // A ranking a bot gave decides: its top few stay, everybody else is put
+  // away in its order (bots it did not name last). The artist's own stay.
+  if (rank) {
+    const place = (b: KreaBot) => { const i = rank.names.indexOf(b.name); return i < 0 ? rank.names.length : i }
+    const ranked = bots.map((b, i) => ({ b, i, at: place(b) })).sort((x, y) => x.at - y.at || x.i - y.i)
+    const stays = (x: { b: KreaBot; at: number }) => x.at < rank.top || x.b.isOwner
+    return { main: ranked.filter(stays).map(x => x.b), rare: ranked.filter(x => !stays(x)).map(x => x.b) }
+  }
   const sorted = bots.map((b, i) => ({ b, i, sc: score(use[b.id], now) }))
     .sort((x, y) => y.sc - x.sc || Number(y.b.isOwner) - Number(x.b.isOwner) || x.i - y.i).map(x => x.b)
   if (!Object.keys(use).length) return { main: sorted, rare: [] }
