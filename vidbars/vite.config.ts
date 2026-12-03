@@ -828,7 +828,7 @@ function agentApi(): Plugin {
         let raw = ''
         req.on('data', c => { raw += c; if (raw.length > 2_000_000) req.destroy() })
         req.on('end', async () => {
-          let body: { op?: string; args?: unknown }
+          let body: { op?: string; args?: unknown; agent?: unknown }
           try { body = JSON.parse(raw) } catch { return send(400, { ok: false, error: 'Bad request.' }) }
           let target = live()
           if (!target) {
@@ -843,7 +843,7 @@ function agentApi(): Plugin {
             if (waiting.delete(id)) send(504, { ok: false, error: 'VidBars did not answer in time.' })
           }, 20_000)
           waiting.set(id, reply => { clearTimeout(timer); send(200, reply) })
-          target.client.send('vidbars:agent-do', { id, op: body.op, args: body.args ?? {} })
+          target.client.send('vidbars:agent-do', { id, op: body.op, args: body.args ?? {}, agent: typeof body.agent === 'string' ? body.agent : '' })
         })
       })
     },
@@ -907,10 +907,12 @@ function agentChatApi(): Plugin {
         let raw = ''
         req.on('data', c => { raw += c; if (raw.length > 2_000_000) req.destroy() })
         req.on('end', () => {
-          let body: { text?: string; session?: string }
+          let body: { text?: string; session?: string; agent?: string }
           try { body = JSON.parse(raw) } catch { res.statusCode = 400; res.end('Bad request.'); return }
           const text = String(body.text ?? '').trim()
           const session = typeof body.session === 'string' && /^[0-9a-f-]{8,64}$/i.test(body.session) ? body.session : ''
+          // Speaking for a Krea bot: its id, so VidBars moves that bot's pointer.
+          const agent = typeof body.agent === 'string' && /^[0-9a-f-]{8,64}$/i.test(body.agent) ? body.agent : ''
           if (!text) { res.statusCode = 400; res.end('Nothing to send.'); return }
 
           let allowed = ['mcp__vidbars']
@@ -918,13 +920,22 @@ function agentChatApi(): Plugin {
             const st = JSON.parse(fs.readFileSync(path.join(chatDir, 'settings.json'), 'utf-8'))
             if (Array.isArray(st.allowedTools)) allowed = st.allowedTools.map(String).filter((t: string) => /^[\w.:*() -]+$/.test(t))
           } catch { /* the default */ }
+          // A claude.ai connector's tools are named after it, and the name's
+          // letter case has changed under us (Krea became krea): each one
+          // allowed is allowed as written, all lower case, and capitalised.
+          allowed = [...new Set(allowed.flatMap(t => {
+            const m = /^(mcp__claude_ai_)([A-Za-z])(\w*?)(__.*)?$/.exec(t)
+            if (!m) return [t]
+            const rest = m[3], tail = m[4] ?? ''
+            return [t, m[1] + m[2].toLowerCase() + rest.toLowerCase() + tail, m[1] + m[2].toUpperCase() + rest.toLowerCase() + tail, m[1] + m[2].toUpperCase() + rest + tail]
+          }))]
           // The connector, for this run: this Node, this copy of the file, this server's port.
           const port = (server.httpServer?.address() as { port?: number } | null)?.port ?? 5173
           const runDir = path.join(os.tmpdir(), 'vidbars-agent')
           fs.mkdirSync(runDir, { recursive: true })
-          const mcpFile = path.join(runDir, `mcp-${port}.json`)
+          const mcpFile = path.join(runDir, `mcp-${port}${agent ? `-${agent}` : ''}.json`)
           fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { vidbars: {
-            command: process.execPath, args: [path.resolve(__dirname, 'agent/vidbars-mcp.mjs')], env: { VIDBARS_PORT: String(port) },
+            command: process.execPath, args: [path.resolve(__dirname, 'agent/vidbars-mcp.mjs')], env: { VIDBARS_PORT: String(port), ...(agent ? { VIDBARS_AGENT: agent } : {}) },
           } } }))
           const args = ['-p', '--output-format', 'stream-json', '--verbose',
             '--mcp-config', q(mcpFile), '--allowedTools', q(allowed.join(',')),

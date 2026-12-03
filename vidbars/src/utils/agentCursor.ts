@@ -14,7 +14,7 @@ import { useBoardsStore } from '../store/boardsStore'
 import { useCanvasStore } from '../store/canvasStore'
 import { cardVisualRect } from '../hooks/useCardDecks'
 
-interface AgentCursorState {
+export interface AgentPointer {
   /** On screen at all. */
   shown: boolean
   /** Where it points, canvas units. Null: the middle of the view. */
@@ -24,28 +24,67 @@ interface AgentCursorState {
   /** On its way to a new spot: it glides. Otherwise it sits on its spot,
    *  riding along as the view moves. */
   gliding: boolean
+  /** Kept on screen while its agent works (a Krea bot on a job), instead
+   *  of leaving a few seconds after its last move. */
+  held?: boolean
 }
 
-export const useAgentCursor = create<AgentCursorState>(() => ({ shown: false, at: null, text: '', gliding: false }))
+interface AgentCursorState {
+  /** One pointer for each agent at work: '' is Claude, a Krea bot goes by
+   *  its id (Brian 2026-12-03: "a coloured pointer per working bot"). */
+  pointers: Record<string, AgentPointer>
+}
+
+export const useAgentCursor = create<AgentCursorState>(() => ({ pointers: {} }))
 
 /** How long the glide to a new spot takes (the component's transition). */
 export const AGENT_GLIDE_MS = 420
 /** How long it stays after the agent's last request. */
 const LINGER_MS = 7000
 
-let hide: ReturnType<typeof setTimeout> | undefined
-let land: ReturnType<typeof setTimeout> | undefined
+const hide = new Map<string, ReturnType<typeof setTimeout>>()
+const land = new Map<string, ReturnType<typeof setTimeout>>()
+
+/** Whose pointer the next agentPoint moves: '' is Claude. Set as each
+ *  request's bubble words are worked out (agentDoor's say), which is always
+ *  the same breath as the pointing, so two agents at work never cross. */
+let speaker = ''
+export function agentSpeaker(key: string): void { speaker = key }
+
+const blank: AgentPointer = { shown: false, at: null, text: '', gliding: false }
+const put = (key: string, fn: (p: AgentPointer) => AgentPointer) =>
+  useAgentCursor.setState(s => ({ pointers: { ...s.pointers, [key]: fn(s.pointers[key] ?? blank) } }))
+
+function leaveLater(key: string): void {
+  clearTimeout(hide.get(key))
+  hide.set(key, setTimeout(() => {
+    if (!useAgentCursor.getState().pointers[key]?.held) put(key, p => ({ ...p, shown: false }))
+  }, LINGER_MS))
+}
 
 /** Point at a canvas spot (or keep the spot, with `at` left out) and say
- *  `text`. It leaves by itself a few seconds after the last call. */
-export function agentPoint(text: string, at?: { x: number; y: number } | null): void {
-  useAgentCursor.setState(s => ({ shown: true, text, at: at === undefined ? s.at : at, gliding: at !== undefined || s.gliding }))
+ *  `text`. It leaves by itself a few seconds after the last call. `key`:
+ *  whose pointer, when it is not the agent whose request is being done. */
+export function agentPoint(text: string, at?: { x: number; y: number } | null, key: string = speaker): void {
+  put(key, p => ({ ...p, shown: true, text, at: at === undefined ? p.at : at, gliding: at !== undefined || p.gliding }))
   if (at !== undefined) {
-    clearTimeout(land)
-    land = setTimeout(() => useAgentCursor.setState({ gliding: false }), AGENT_GLIDE_MS + 60)
+    clearTimeout(land.get(key))
+    land.set(key, setTimeout(() => put(key, p => ({ ...p, gliding: false })), AGENT_GLIDE_MS + 60))
   }
-  clearTimeout(hide)
-  hide = setTimeout(() => useAgentCursor.setState({ shown: false }), LINGER_MS)
+  leaveLater(key)
+}
+
+/** A bot at work: its pointer stays on screen saying `text` until agentRest.
+ *  One that has not pointed anywhere yet starts at `at`. */
+export function agentHold(key: string, text: string, at?: { x: number; y: number } | null): void {
+  put(key, p => ({ ...p, shown: true, held: true, text, at: p.shown || p.at ? p.at : at ?? null }))
+}
+
+/** The bot is no longer working: its pointer says `text` and leaves in a few seconds. */
+export function agentRest(key: string, text?: string): void {
+  if (!useAgentCursor.getState().pointers[key]) return
+  put(key, p => ({ ...p, held: false, text: text ?? p.text }))
+  leaveLater(key)
 }
 
 /** The spot on a card the pointer rests on: a little in from its top-left. */
@@ -62,9 +101,9 @@ export function agentSpotOfCard(id: string): { x: number; y: number } | null {
 /** Glide to `at` saying `text`, and wait for the glide when the pointer has
  *  somewhere to come from: what the agent makes appears where it arrived. */
 export async function agentGlide(text: string, at: { x: number; y: number } | null): Promise<void> {
-  const was = useAgentCursor.getState()
+  const was = useAgentCursor.getState().pointers[speaker]
   agentPoint(text, at)
   // Nothing to watch in a window nobody is looking at.
   if (document.hidden) return
-  await new Promise(r => setTimeout(r, was.shown ? AGENT_GLIDE_MS : AGENT_GLIDE_MS + 120))
+  await new Promise(r => setTimeout(r, was?.shown ? AGENT_GLIDE_MS : AGENT_GLIDE_MS + 120))
 }

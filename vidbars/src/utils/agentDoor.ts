@@ -52,7 +52,7 @@ import { blobToDataUrl, isDataUrl, isMediaRef, mediaRefId } from './mediaRef'
 import { markNew } from './newCards'
 import { bringHome } from './bringHome'
 import { setGenerators } from './gen3d'
-import { agentGlide, agentPoint, agentSpotOfCard } from './agentCursor'
+import { agentGlide, agentPoint, agentSpeaker, agentSpotOfCard } from './agentCursor'
 import { placeBox, placeToolAt, type PlaceKind } from './placeTool'
 import { bundleArea3dCard } from './area3dCard'
 import { cardHoldsModel, dataKey, rowCards } from './area3dScene'
@@ -116,8 +116,13 @@ const clip = (s: string | undefined, n: number) => {
   return t.length > n ? t.slice(0, n - 1) + '…' : t
 }
 
-/** The few words for the pointer's bubble: the agent's own (`doing`), or ours. */
-const say = (args: Json, ours: string) => clip(typeof args.doing === 'string' && args.doing.trim() ? args.doing : ours, 90)
+/** The few words for the pointer's bubble: the agent's own (`doing`), or ours.
+ *  Also says whose pointer is about to move: each agent at work has its own
+ *  (Claude, or a Krea bot by its id), named on the request by the door. */
+const say = (args: Json, ours: string) => {
+  if (typeof args.__agent === 'string') agentSpeaker(args.__agent)
+  return clip(typeof args.doing === 'string' && args.doing.trim() ? args.doing : ours, 90)
+}
 
 // ── Reading ─────────────────────────────────────────────────────────────
 
@@ -3280,12 +3285,13 @@ export function startAgentDoor(): void {
   const hot = import.meta.hot
   if (!hot) return
   const hello = () => hot.send('vidbars:agent-hello', { desktop: 'vidbarsDesktop' in window })
-  hot.on('vidbars:agent-do', async (msg: { id: string; op: string; args?: Json }) => {
+  hot.on('vidbars:agent-do', async (msg: { id: string; op: string; args?: Json; agent?: string }) => {
     let reply: Json
     try {
       const op = OPS[msg.op]
       if (!op) throw new Error(`Unknown request: ${msg.op}`)
-      reply = { id: msg.id, ok: true, result: await op(msg.args ?? {}) }
+      // Whose request it is rides along, for the pointer: '' is Claude.
+      reply = { id: msg.id, ok: true, result: await op({ ...(msg.args ?? {}), __agent: typeof msg.agent === 'string' ? msg.agent : '' }) }
     } catch (e) {
       reply = { id: msg.id, ok: false, error: e instanceof Error ? e.message : String(e) }
     }

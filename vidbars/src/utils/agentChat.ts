@@ -13,17 +13,38 @@
 // was said in them are kept (localStorage) so they are there after a
 // restart. "New conversation" starts a box afresh.
 //
+// Krea bots (Brian 2026-12-03, utils/kreaBots): a box's side list names
+// Claude and then the artist's bots. Picking a bot turns the box to that
+// bot's own conversation, kept beside Claude's (which is untouched), and
+// what the artist types there goes to the bot: Claude Code carries it over
+// the Krea connector and brings the bot's words and work back. While a bot
+// works its own pointer shows on the canvas, in its colour.
+//
 // Kept apart from how it looks (components/UI/AgentChat.tsx): the boxes'
 // look and place are Brian's to decide.
 
 import { create } from 'zustand'
+import { blocksOf, resultText, runClaude, type RunEvent } from './agentRun'
+import { agentHold, agentRest, agentSpotOfCard, useAgentCursor } from './agentCursor'
+import { botBrief, botById, isKreaTool, setBotStatus, useKreaBots, type BotStatus } from './kreaBots'
+import { useBoardsStore } from '../store/boardsStore'
+import { useCanvasStore } from '../store/canvasStore'
 
 export interface ChatLine {
   id: number
-  /** me: the artist; claude: its words; did: a few words on a tool it
-   *  used; error: something that stopped it. */
-  who: 'me' | 'claude' | 'did' | 'error'
+  /** me: the artist; claude: its words; bot: a Krea bot's words; did: a
+   *  few words on a tool used; error: something that stopped it. */
+  who: 'me' | 'claude' | 'bot' | 'did' | 'error'
   text: string
+}
+
+/** The talk with one Krea bot in one box. */
+export interface BotTalk {
+  lines: ChatLine[]
+  /** The conversation Claude Code carries on as the go-between. */
+  session: string
+  /** The bot's own chat at Krea, once the first message opened one. */
+  chatId?: string
 }
 
 export interface ChatBox {
@@ -37,13 +58,17 @@ export interface ChatBox {
   size?: { w: number; h: number }
   /** The whole box bigger or smaller (Shift + a corner). Absent: 1. */
   scale?: number
+  /** Whose conversation the box shows: a Krea bot's id. Absent: Claude's. */
+  agent?: string
+  /** The talks with Krea bots held in this box, by bot id. */
+  talks?: Record<string, BotTalk>
 }
 
 interface AgentChatState {
   /** The boxes are on screen. */
   open: boolean
   boxes: ChatBox[]
-  /** The boxes Claude is working in right now. Not kept. */
+  /** The conversations being worked in right now, by talkKey. Not kept. */
   busy: Record<string, boolean>
 }
 
@@ -54,11 +79,18 @@ const newId = () => Math.random().toString(36).slice(2, 10)
 function load(): ChatBox[] {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) || 'null')
-    if (v && Array.isArray(v.boxes)) return v.boxes.filter((b: ChatBox) => b && typeof b.id === 'string' && Array.isArray(b.lines))
+    if (v && Array.isArray(v.boxes)) return v.boxes.filter((b: ChatBox) => b && typeof b.id === 'string' && Array.isArray(b.lines)).map(soundTalks)
     // The first version kept one conversation.
     if (v && Array.isArray(v.lines)) return [{ id: newId(), lines: v.lines, session: typeof v.session === 'string' ? v.session : '' }]
   } catch { /* private window */ }
   return []
+}
+
+/** A kept box with only talks that are whole. */
+function soundTalks(b: ChatBox): ChatBox {
+  if (!b.talks || typeof b.talks !== 'object') return { ...b, talks: undefined, agent: undefined }
+  const talks = Object.fromEntries(Object.entries(b.talks).filter(([, t]) => t && Array.isArray(t.lines) && typeof t.session === 'string'))
+  return { ...b, talks, agent: typeof b.agent === 'string' ? b.agent : undefined }
 }
 
 /** Were the boxes on screen when the app was last closed or reloaded? */
@@ -72,15 +104,28 @@ export const useAgentChat = create<AgentChatState>(() => ({ open: kept.length > 
 
 useAgentChat.subscribe((s, was) => {
   if (s.boxes === was.boxes && s.open === was.open) return
-  try { localStorage.setItem(KEY, JSON.stringify({ open: s.open, boxes: s.boxes.map(b => ({ ...b, lines: b.lines.slice(-KEEP) })) })) } catch { /* private window */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ open: s.open, boxes: s.boxes.map(b => ({
+    ...b, lines: b.lines.slice(-KEEP),
+    ...(b.talks ? { talks: Object.fromEntries(Object.entries(b.talks).map(([id, t]) => [id, { ...t, lines: t.lines.slice(-KEEP) }])) } : {}),
+  })) })) } catch { /* private window */ }
 })
 
-let nextId = Math.max(0, ...useAgentChat.getState().boxes.flatMap(b => b.lines.map(l => l.id))) + 1
+let nextId = Math.max(0, ...useAgentChat.getState().boxes.flatMap(b => [...b.lines, ...Object.values(b.talks ?? {}).flatMap(t => t.lines)].map(l => l.id))) + 1
+
+/** The name a conversation goes by where the busy ones are kept: Claude's in a box, or a bot's. */
+export const talkKey = (boxId: string, botId?: string): string => botId ? `${boxId}:${botId}` : boxId
+const NO_TALK: BotTalk = { lines: [], session: '' }
 
 const patch = (boxId: string, fn: (b: ChatBox) => ChatBox) =>
   useAgentChat.setState(s => ({ boxes: s.boxes.map(b => b.id === boxId ? fn(b) : b) }))
-const add = (boxId: string, who: ChatLine['who'], text: string) =>
-  patch(boxId, b => ({ ...b, lines: [...b.lines, { id: nextId++, who, text }].slice(-KEEP) }))
+const patchTalk = (boxId: string, botId: string, fn: (t: BotTalk) => BotTalk) =>
+  patch(boxId, b => ({ ...b, talks: { ...b.talks, [botId]: fn(b.talks?.[botId] ?? NO_TALK) } }))
+/** A line said: in Claude's conversation, or with `botId` in that bot's. */
+const add = (boxId: string, who: ChatLine['who'], text: string, botId?: string) => {
+  const more = (lines: ChatLine[]) => [...lines, { id: nextId++, who, text }].slice(-KEEP)
+  if (botId) patchTalk(boxId, botId, t => ({ ...t, lines: more(t.lines) }))
+  else patch(boxId, b => ({ ...b, lines: more(b.lines) }))
+}
 
 const stoppers = new Map<string, AbortController>()
 
@@ -97,7 +142,7 @@ export function addChatBox(): void {
 /** Close a box: it and what was said in it go. The last one is only put away. */
 export function closeChatBox(boxId: string): void {
   if (useAgentChat.getState().boxes.length <= 1) { useAgentChat.setState({ open: false }); return }
-  stopChat(boxId)
+  for (const key of [...stoppers.keys()]) if (key === boxId || key.startsWith(boxId + ':')) stoppers.get(key)?.abort()
   useAgentChat.setState(s => ({ boxes: s.boxes.filter(b => b.id !== boxId) }))
 }
 
@@ -120,13 +165,10 @@ function didText(name: string, input: Record<string, unknown> | undefined): stri
   return name.replace(/^mcp__/, '').replace(/^vidbars__/, '').replace(/__/g, ': ').replace(/_/g, ' ')
 }
 
-type Block = { type: string; text?: string; name?: string; input?: Record<string, unknown> }
-
-function take(boxId: string, ev: Record<string, unknown>): void {
+function take(boxId: string, ev: RunEvent): void {
   if (typeof ev.session_id === 'string' && ev.type === 'system' && ev.subtype === 'init') patch(boxId, b => ({ ...b, session: ev.session_id as string }))
   if (ev.type === 'assistant') {
-    const content = (ev.message as { content?: Block[] } | undefined)?.content ?? []
-    for (const b of content) {
+    for (const b of blocksOf(ev)) {
       if (b.type === 'text' && b.text?.trim()) add(boxId, 'claude', b.text.trim())
       else if (b.type === 'tool_use' && b.name) { const d = didText(b.name, b.input); if (d) add(boxId, 'did', d) }
     }
@@ -137,8 +179,8 @@ function take(boxId: string, ev: Record<string, unknown>): void {
   }
 }
 
-const setBusy = (boxId: string, on: boolean) =>
-  useAgentChat.setState(s => { const busy = { ...s.busy }; if (on) busy[boxId] = true; else delete busy[boxId]; return { busy } })
+const setBusy = (key: string, on: boolean) =>
+  useAgentChat.setState(s => { const busy = { ...s.busy }; if (on) busy[key] = true; else delete busy[key]; return { busy } })
 
 /** Say `text` to Claude in box `boxId`. One message at a time in a box.
  *  `shown`: what the box shows as said, when the text itself is a long job. */
@@ -152,28 +194,7 @@ export async function sendChat(boxId: string, text: string, shown?: string): Pro
   const stopper = new AbortController()
   stoppers.set(boxId, stopper)
   try {
-    const res = await fetch('/api/agent-chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-VidBars-Agent': '1' },
-      body: JSON.stringify({ text: t, session: box.session }),
-      signal: stopper.signal,
-    })
-    if (!res.ok || !res.body) throw new Error(res.status === 404 ? 'VidBars needs a restart before the chat box can talk to Claude.' : `The chat could not start (${res.status}).`)
-    const reader = res.body.getReader()
-    const dec = new TextDecoder()
-    let buf = ''
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += dec.decode(value, { stream: true })
-      let i: number
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim()
-        buf = buf.slice(i + 1)
-        if (!line) continue
-        try { take(boxId, JSON.parse(line)) } catch { /* not an event */ }
-      }
-    }
+    await runClaude({ text: t, session: box.session }, stopper.signal, ev => take(boxId, ev))
   } catch (e) {
     if ((e as { name?: string } | null)?.name === 'AbortError') add(boxId, 'did', 'Stopped')
     else add(boxId, 'error', e instanceof Error ? e.message : String(e))
@@ -195,11 +216,128 @@ export function sendJob(text: string, shown: string): string {
   return box.id
 }
 
-/** Stop Claude where it is, in box `boxId`. */
-export function stopChat(boxId: string): void { stoppers.get(boxId)?.abort() }
+/** Stop Claude where it is, in box `boxId`. With `botId`: stop that bot's
+ *  job, here and at Krea (what it already made stays in its Krea chat). */
+export function stopChat(boxId: string, botId?: string): void {
+  const key = talkKey(boxId, botId)
+  const was = stoppers.get(key)
+  was?.abort()
+  if (!botId || !was) return
+  const chatId = useAgentChat.getState().boxes.find(b => b.id === boxId)?.talks?.[botId]?.chatId
+  // The go-between is stopped; the bot itself is told too, quietly.
+  if (chatId) void runClaude({ text: `VidBars: the artist pressed Stop on their Krea bot. Call the Krea connector's stop_bot once with chatId ${chatId}, then answer with the one word: stopped. Do nothing else.` }, undefined, () => {}).catch(() => {})
+}
 
-/** A fresh conversation in box `boxId`: what was said is cleared from it, and Claude starts with no memory of it. */
-export function newChat(boxId: string): void {
-  stopChat(boxId)
-  patch(boxId, b => ({ ...b, lines: [], session: '' }))
+/** A fresh conversation in box `boxId`: what was said is cleared from it,
+ *  and Claude starts with no memory of it. With `botId`: that bot's talk
+ *  in this box, and the next message opens a new chat with it at Krea. */
+export function newChat(boxId: string, botId?: string): void {
+  stoppers.get(talkKey(boxId, botId))?.abort()
+  if (botId) patchTalk(boxId, botId, () => NO_TALK)
+  else patch(boxId, b => ({ ...b, lines: [], session: '' }))
+}
+
+// ── Krea bots ───────────────────────────────────────────────────────────
+
+/** Turn box `boxId` to an agent's conversation: a Krea bot's id, or '' for Claude's. */
+export function showAgent(boxId: string, botId: string): void {
+  patch(boxId, b => ({ ...b, agent: botId || undefined }))
+}
+
+/** Where a bot's pointer waits when it starts work and has pointed nowhere
+ *  yet: on the first selected card (most likely what it was asked about),
+ *  else the middle of the view, each working bot a little below the last. */
+function startSpot(): { x: number; y: number } {
+  const picked = useBoardsStore.getState().selectedGroupIds[0]
+  const onCard = picked ? agentSpotOfCard(picked) : null
+  if (onCard) return onCard
+  const { pan, zoom } = useCanvasStore.getState()
+  const others = Object.values(useAgentCursor.getState().pointers).filter(p => p.shown).length
+  return { x: (window.innerWidth / 2 - pan.x) / zoom, y: (window.innerHeight / 2 + others * 44 - pan.y) / zoom }
+}
+
+/** The last few words of progress in what a Krea bots tool handed back, if it holds any. */
+function progressOf(raw: string): string {
+  try {
+    const p = (JSON.parse(raw) as { progress?: unknown }).progress
+    const last = Array.isArray(p) ? p[p.length - 1] : p
+    const text = typeof last === 'string' ? last : last && typeof last === 'object'
+      ? String((last as Record<string, unknown>).text ?? (last as Record<string, unknown>).message ?? (last as Record<string, unknown>).label ?? '') : ''
+    const t = text.replace(/\s+/g, ' ').trim()
+    return t.length > 80 ? t.slice(0, 79) + '…' : t
+  } catch { return '' }
+}
+
+const STATUS_WORDS: Record<BotStatus, string> = { idle: 'stopped', working: 'working', needs_input: 'has a question', done: 'done', failed: 'could not finish' }
+
+/** One event of a run that speaks for bot `botId`. `tools`: the Krea bots
+ *  tools Claude has called in this run, by call id, so what each hands back
+ *  is known for what it is. */
+function takeBot(boxId: string, botId: string, ev: RunEvent, tools: Map<string, string>): void {
+  if (typeof ev.session_id === 'string' && ev.type === 'system' && ev.subtype === 'init') patchTalk(boxId, botId, t => ({ ...t, session: ev.session_id as string }))
+  if (ev.type === 'assistant') {
+    for (const b of blocksOf(ev)) {
+      if (b.type === 'text' && b.text?.trim()) add(boxId, 'bot', b.text.trim(), botId)
+      else if (b.type === 'tool_use' && b.name) {
+        const bots = ['send_to_bot', 'wait_for_bot', 'get_bot_chat', 'stop_bot'].find(t => isKreaTool(b.name, t))
+        if (bots && b.id) tools.set(b.id, bots)
+        if (bots === 'send_to_bot') add(boxId, 'did', `Sent to ${botById(botId)?.name ?? 'the bot'}`, botId)
+        // Work on the canvas for the bot shows by its own words, as Claude's does.
+        const doing = typeof b.input?.doing === 'string' ? b.input.doing.trim() : ''
+        if (doing) add(boxId, 'did', doing, botId)
+      }
+    }
+  } else if (ev.type === 'user') {
+    for (const b of blocksOf(ev)) {
+      if (b.type !== 'tool_result' || !b.tool_use_id || !tools.has(b.tool_use_id) || b.is_error) continue
+      // Read loosely: how Krea words these may change, the few things needed here should not.
+      const raw = resultText(b)
+      const chatId = /"chatId"\s*:\s*"([0-9a-f-]{36})"/i.exec(raw)?.[1]
+      if (chatId) patchTalk(boxId, botId, t => t.chatId === chatId ? t : { ...t, chatId })
+      const st = /"status"\s*:\s*"(working|needs_input|done|failed|stopped)"/.exec(raw)?.[1]
+      if (!st) continue
+      const status: BotStatus = st === 'stopped' ? 'idle' : st as BotStatus
+      const words = (status === 'working' && progressOf(raw)) || STATUS_WORDS[status]
+      setBotStatus(botId, status, words)
+      if (status === 'working') agentHold(botId, words)
+      else agentRest(botId, words)
+    }
+  } else if (ev.type === 'result' && ev.is_error) {
+    add(boxId, 'error', typeof ev.result === 'string' && ev.result ? ev.result : 'Claude stopped before finishing.', botId)
+    setBotStatus(botId, 'failed', STATUS_WORDS.failed)
+  } else if (ev.type === 'vidbars_error') {
+    add(boxId, 'error', String(ev.error ?? 'Something went wrong.'), botId)
+    setBotStatus(botId, 'failed', STATUS_WORDS.failed)
+  }
+}
+
+/** Say `text` to Krea bot `botId` in box `boxId`. One message at a time to
+ *  a bot in a box; Claude's own conversation in the box is free meanwhile. */
+export async function sendToBot(boxId: string, botId: string, text: string): Promise<void> {
+  const t = text.trim()
+  const st = useAgentChat.getState()
+  const box = st.boxes.find(b => b.id === boxId)
+  const bot = botById(botId)
+  const key = talkKey(boxId, botId)
+  if (!t || !box || !bot || st.busy[key]) return
+  const talk = box.talks?.[botId] ?? NO_TALK
+  add(boxId, 'me', t, botId)
+  setBusy(key, true)
+  setBotStatus(botId, 'working', 'starting')
+  agentHold(botId, 'starting', startSpot())
+  const stopper = new AbortController()
+  stoppers.set(key, stopper)
+  const tools = new Map<string, string>()
+  try {
+    await runClaude({ text: botBrief(bot, talk.chatId) + t, session: talk.session, agent: botId }, stopper.signal, ev => takeBot(boxId, botId, ev, tools))
+    // Claude stopped waiting while the bot was still at it: it is not working here any more.
+    if (useKreaBots.getState().status[botId] === 'working') setBotStatus(botId, 'idle', '')
+  } catch (e) {
+    if ((e as { name?: string } | null)?.name === 'AbortError') { add(boxId, 'did', 'Stopped', botId); setBotStatus(botId, 'idle', STATUS_WORDS.idle) }
+    else { add(boxId, 'error', e instanceof Error ? e.message : String(e), botId); setBotStatus(botId, 'failed', STATUS_WORDS.failed) }
+  } finally {
+    stoppers.delete(key)
+    setBusy(key, false)
+    agentRest(botId, useKreaBots.getState().activity[botId] || undefined)
+  }
 }

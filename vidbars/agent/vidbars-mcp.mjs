@@ -38,6 +38,9 @@ const MAX_FETCH = 1024 * 1024 * 1024
 
 const PORT = Number(process.env.VIDBARS_PORT || 5173)
 const URL_ = process.env.VIDBARS_URL || `http://localhost:${PORT}`
+// Whose requests these are, when not Claude's own: a Krea bot's id, set by
+// the chat box that speaks for that bot. VidBars moves that bot's pointer.
+const AGENT = /^[0-9a-f-]{8,64}$/i.test(process.env.VIDBARS_AGENT || '') ? process.env.VIDBARS_AGENT : ''
 
 const CARD_TYPES = ['element', 'character', 'faction', 'family', 'location', 'prop', 'audio', 'scene', 'event', 'prompt', 'note']
 
@@ -925,7 +928,7 @@ async function ask(op, args) {
     res = await fetch(`${URL_}/api/agent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-VidBars-Agent': '1' },
-      body: JSON.stringify({ op, args }),
+      body: JSON.stringify({ op, args, agent: AGENT }),
     })
   } catch {
     throw new Error('VidBars is not running. Ask the artist to start VidBars, then try again.')
