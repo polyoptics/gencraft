@@ -291,6 +291,9 @@ const Box: React.FC<{ box: ChatBox; index: number; count: number }> = ({ box, in
     e.preventDefault()
   }
   const w = box.size?.w ?? BOX.width, h = box.size?.h ?? BOX.height, k = box.scale ?? 1
+  // On the canvas it grows and shrinks with the view, from the zoom it was dropped at; `shown` is its scale on screen.
+  const ride = box.world && box.worldZoom ? zoom / box.worldZoom : 1
+  const shown = k * ride
   // Sized from an edge or corner: the sides not held stay where they are.
   // Shift on a corner (picked as the drag starts): the whole box scales.
   const shape = (g: typeof GRIPS[number]) => (e: React.PointerEvent<HTMLDivElement>) => {
@@ -301,9 +304,9 @@ const Box: React.FC<{ box: ChatBox; index: number; count: number }> = ({ box, in
       const dx = (g.r ? 1 : g.l ? -1 : 0) * (ev.clientX - x0), dy = (g.b ? 1 : g.t ? -1 : 0) * (ev.clientY - y0)
       let nw = w, nh = h, nk = k
       if (whole) nk = Math.max(BOX.minScale, Math.min(BOX.maxScale, k * Math.max(0.05, ((r.width + dx) / r.width + (r.height + dy) / r.height) / 2)))
-      else { nw = Math.max(BOX.minW, w + dx / k); nh = Math.max(BOX.minH, h + dy / k) }
+      else { nw = Math.max(BOX.minW, w + dx / shown); nh = Math.max(BOX.minH, h + dy / shown) }
       shapeChatBox(box.id, {
-        at: { x: g.l ? r.right - nw * nk : r.left, y: g.t ? r.bottom - nh * nk : r.top },
+        at: { x: g.l ? r.right - nw * nk * ride : r.left, y: g.t ? r.bottom - nh * nk * ride : r.top },
         size: { w: Math.round(nw), h: Math.round(nh) }, scale: Math.round(nk * 1000) / 1000,
       })
     }
@@ -321,7 +324,7 @@ const Box: React.FC<{ box: ChatBox; index: number; count: number }> = ({ box, in
       onPointerDown={e => e.stopPropagation()}
       style={{
         position: 'fixed', ...place, width: w, height: h, zIndex: 9000,
-        ...(k !== 1 ? { transform: `scale(${k})`, transformOrigin: free ? '0 0' : '100% 100%' } : {}),
+        ...(shown !== 1 ? { transform: `scale(${shown})`, transformOrigin: free ? '0 0' : '100% 100%' } : {}),
       }}
     >
       {!box.solo && <Agents box={box} shown={agentId ?? ''} />}

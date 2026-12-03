@@ -68,6 +68,11 @@ export interface ChatBox {
   /** Dropped on the canvas: where its top-left is, canvas units, so it
    *  stays by the work as the view moves. Absent: pinned to the screen. */
   world?: { x: number; y: number }
+  /** The canvas zoom it was dropped at: there it is its own size, and it
+   *  grows and shrinks with the view from there, as anything on the canvas
+   *  does (Brian 2026-12-03: "When I zoom in and out in the canvas, I don't
+   *  want to see the chat box auto resizing"). */
+  worldZoom?: number
 }
 
 interface AgentChatState {
@@ -96,7 +101,7 @@ function load(): ChatBox[] {
 function soundTalks(b: ChatBox): ChatBox {
   if (!b.talks || typeof b.talks !== 'object') return { ...b, talks: undefined, agent: undefined }
   const talks = Object.fromEntries(Object.entries(b.talks).filter(([, t]) => t && Array.isArray(t.lines) && typeof t.session === 'string'))
-  return { ...b, talks, agent: typeof b.agent === 'string' ? b.agent : undefined, world: b.world && typeof b.world.x === 'number' && typeof b.world.y === 'number' ? b.world : undefined }
+  return { ...b, talks, agent: typeof b.agent === 'string' ? b.agent : undefined, world: b.world && typeof b.world.x === 'number' && typeof b.world.y === 'number' ? b.world : undefined, worldZoom: typeof b.worldZoom === 'number' && b.worldZoom > 0 ? b.worldZoom : undefined }
 }
 
 /** Were the boxes on screen when the app was last closed or reloaded? */
@@ -166,7 +171,13 @@ export function moveChatBox(boxId: string, at: { x: number; y: number }): void {
 /** Pin a box to the screen, or (off) drop it on the canvas where it is now:
  *  `at` is its top-left on screen at this moment. */
 export function pinChatBox(boxId: string, pinned: boolean, at: { x: number; y: number }): void {
-  patch(boxId, b => ({ ...b, at, world: pinned ? undefined : worldOf(at) }))
+  const zoom = useCanvasStore.getState().zoom
+  patch(boxId, b => {
+    // Dropped: it is its own size at this zoom. Pinned again: it keeps the size it has on screen now.
+    if (!pinned) return { ...b, at, world: worldOf(at), worldZoom: zoom }
+    const k = (b.scale ?? 1) * (b.world && b.worldZoom ? zoom / b.worldZoom : 1)
+    return { ...b, at, world: undefined, worldZoom: undefined, scale: Math.abs(k - 1) < 0.001 ? undefined : Math.round(k * 1000) / 1000 }
+  })
 }
 
 /** Pull agent `agentId` (a Krea bot or group chat) out of box `boxId` into
