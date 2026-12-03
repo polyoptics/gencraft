@@ -26,7 +26,7 @@
 import { create } from 'zustand'
 import { blocksOf, resultText, runClaude, type RunEvent } from './agentRun'
 import { agentHold, agentRest, agentSpotOfCard, useAgentCursor } from './agentCursor'
-import { botBrief, botById, countUse, groupBrief, groupById, isKreaTool, noteConnector, setBotStatus, useKreaBots, type BotStatus } from './kreaBots'
+import { botBrief, botById, groupBrief, groupById, isKreaTool, noteChat, noteConnector, setBotStatus, useKreaBots, type BotStatus } from './kreaBots'
 import { useBoardsStore } from '../store/boardsStore'
 import { useCanvasStore } from '../store/canvasStore'
 
@@ -316,7 +316,7 @@ function takeBot(boxId: string, botId: string, ev: RunEvent, tools: Map<string, 
   if (typeof ev.session_id === 'string' && ev.type === 'system' && ev.subtype === 'init') patchTalk(boxId, botId, t => ({ ...t, session: ev.session_id as string }))
   if (ev.type === 'assistant') {
     for (const b of blocksOf(ev)) {
-      if (b.type === 'text' && b.text?.trim()) { add(boxId, 'bot', b.text.trim(), botId); countUse(botId, false) }
+      if (b.type === 'text' && b.text?.trim()) add(boxId, 'bot', b.text.trim(), botId)
       else if (b.type === 'tool_use' && b.name) {
         const bots = ['send_to_bot', 'wait_for_bot', 'get_bot_chat', 'stop_bot'].find(t => isKreaTool(b.name, t))
         if (bots && b.id) tools.set(b.id, bots)
@@ -332,7 +332,7 @@ function takeBot(boxId: string, botId: string, ev: RunEvent, tools: Map<string, 
       // Read loosely: how Krea words these may change, the few things needed here should not.
       const raw = resultText(b)
       const chatId = /"chatId"\s*:\s*"([0-9a-f-]{36})"/i.exec(raw)?.[1]
-      if (chatId && !groupById(botId)) patchTalk(boxId, botId, t => t.chatId === chatId ? t : { ...t, chatId })
+      if (chatId && !groupById(botId)) { patchTalk(boxId, botId, t => t.chatId === chatId ? t : { ...t, chatId }); noteChat(chatId) }
       const st = /"status"\s*:\s*"(working|needs_input|done|failed|stopped)"/.exec(raw)?.[1]
       if (!st) continue
       const status: BotStatus = st === 'stopped' ? 'idle' : st as BotStatus
@@ -362,7 +362,6 @@ export async function sendToBot(boxId: string, botId: string, text: string): Pro
   if (!t || !box || !(bot || group) || st.busy[key]) return
   const talk = box.talks?.[botId] ?? NO_TALK
   add(boxId, 'me', t, botId)
-  countUse(botId, true)
   setBusy(key, true)
   setBotStatus(botId, 'working', 'starting')
   agentHold(botId, 'starting', startSpot())
