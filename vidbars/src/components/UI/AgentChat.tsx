@@ -1,6 +1,7 @@
 import React from 'react'
-import { addChatBox, closeChatBox, moveChatBox, newChat, sendChat, sendToBot, shapeChatBox, showAgent, stopChat, talkKey, useAgentChat, type ChatBox } from '../../utils/agentChat'
-import { loadBots, useKreaBots, type BotStatus, type KreaBot } from '../../utils/kreaBots'
+import { addChatBox, closeChatBox, moveChatBox, newChat, pinChatBox, pullOutAgent, sendChat, sendToBot, shapeChatBox, showAgent, stopChat, talkKey, useAgentChat, type ChatBox } from '../../utils/agentChat'
+import { addGroup, botsByUse, GROUP_COLOR, loadBots, removeGroup, setRareOpen, useKreaBots, type BotStatus, type KreaBot } from '../../utils/kreaBots'
+import { useCanvasStore } from '../../store/canvasStore'
 
 // How a box looks and where the boxes sit: all of it is here, so it is easy
 // to change (Brian decides both). A box starts at one plain size and nothing
@@ -11,7 +12,7 @@ import { loadBots, useKreaBots, type BotStatus, type KreaBot } from '../../utils
 const BOX = { right: 46, bottom: 54, width: 360, height: 480, gap: 12, minW: 330, minH: 220, minScale: 0.5, maxScale: 3, grip: 6, corner: 12 }
 // The agents list (Brian 2026-12-03): a strip joined to the box's left side,
 // outside its own width, so the box and everything in it stay as they were.
-const SIDE = 138
+const SIDE = 150
 
 /** The eight places a box is sized from: which of its sides each moves. */
 const GRIPS: { l?: boolean; r?: boolean; t?: boolean; b?: boolean; cursor: string }[] = [
@@ -20,6 +21,7 @@ const GRIPS: { l?: boolean; r?: boolean; t?: boolean; b?: boolean; cursor: strin
 ]
 const ACCENT = '#d97757'
 const NO_LINES: never[] = []
+const NO_PAN = { x: 0, y: 0 }
 let askedForBots = false
 
 const bubble = (who: string): React.CSSProperties => who === 'me'
@@ -77,26 +79,71 @@ const rowStyle = (on: boolean): React.CSSProperties => ({
 const dot = (st: BotStatus): React.CSSProperties => ({ width: 7, height: 7, borderRadius: 4, background: STATUS[st].color, flexShrink: 0 })
 const heading: React.CSSProperties = { fontSize: 9, letterSpacing: 0.8, color: 'rgba(255,255,255,0.4)', padding: '7px 6px 3px', flexShrink: 0 }
 
-/** The agents a box can talk to: Claude, then the Krea bots, the artist's
- *  own first. Picking one turns the box to that agent's conversation. */
+/** A group chat's small mark: three heads together. */
+const GroupFace: React.FC = () => (
+  <svg width="18" height="18" viewBox="0 0 18 18" style={{ flexShrink: 0, display: 'block' }}>
+    <rect x="1" y="1" width="16" height="16" rx="5" fill={GROUP_COLOR} stroke="rgba(255,255,255,0.35)" strokeWidth="1" />
+    <circle cx="6" cy="10.5" r="2.2" fill="#fff" /><circle cx="12" cy="10.5" r="2.2" fill="#fff" /><circle cx="9" cy="6.5" r="2.2" fill="#fff" />
+  </svg>
+)
+
+/** Words on a colour: white, or near-black where the colour is light. */
+const inkOn = (hex: string): string => {
+  const n = parseInt(hex.slice(1), 16)
+  return (0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) > 150 ? '#16171c' : '#fff'
+}
+
+/** The agents a box can talk to: Claude, the group chats, then the Krea
+ *  bots by how much they are used, and the rarely used ones in a list that
+ *  folds away. Picking one turns the box to that agent's conversation;
+ *  dragging one out of the list gives it a window of its own. */
 const Agents: React.FC<{ box: ChatBox; shown: string }> = ({ box, shown }) => {
   const bots = useKreaBots(s => s.bots)
+  const groups = useKreaBots(s => s.groups)
+  const use = useKreaBots(s => s.use)
+  const rareOpen = useKreaBots(s => s.rareOpen)
   const status = useKreaBots(s => s.status)
   const loading = useKreaBots(s => s.loading)
   const error = useKreaBots(s => s.error)
+  const disconnected = useKreaBots(s => s.disconnected)
   const claudeBusy = useAgentChat(s => !!s.busy[box.id])
+  // The order is worked out when the list is shown, not while it is being
+  // read: a row never moves under the pointer because a message was sent.
+  const [order] = React.useState(() => Date.now())
+  const [useAtOpen] = React.useState(use)
+  const { main, rare } = React.useMemo(() => botsByUse(bots, useAtOpen, order), [bots, useAtOpen, order])
+  // A link to a group chat being pasted in: the foot line turns to a box for it.
+  const [adding, setAdding] = React.useState(false)
+  const [link, setLink] = React.useState('')
+  const add = () => { const id = addGroup(link); if (id) { showAgent(box.id, id); setAdding(false); setLink('') } }
+
+  // Pressed and let go: the box turns to that agent. Dragged out: a window of its own, where it is dropped.
+  const pick = (id: string) => (e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('[data-row-x]')) return
+    const x0 = e.clientX, y0 = e.clientY
+    let out = false
+    const move = (ev: PointerEvent) => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) { out = true; document.body.style.cursor = 'grabbing' } }
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up)
+      document.body.style.cursor = ''
+      if (out) pullOutAgent(box.id, id, { x: Math.max(0, ev.clientX - 40), y: Math.max(0, ev.clientY - 16) })
+      else showAgent(box.id, id)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  const pullHint = '\nDrag out of the list for a window of its own'
   const row = (b: KreaBot) => {
     const st = status[b.id] ?? 'idle'
     return (
-      <button key={b.id} data-agent-row={b.id} style={rowStyle(shown === b.id)} onClick={() => showAgent(box.id, b.id)}
-        title={`${b.name} · ${STATUS[st].words}\n${b.role}${b.persona && b.persona !== b.role ? `\n${b.persona}` : ''}${b.isOwner ? '' : `\nShared by ${b.ownerName || 'the workspace'}`}`}>
+      <button key={b.id} data-agent-row={b.id} style={rowStyle(shown === b.id)} onPointerDown={pick(b.id)}
+        title={`${b.name} · ${STATUS[st].words}\n${b.role}${b.persona && b.persona !== b.role ? `\n${b.persona}` : ''}${b.isOwner ? '' : `\nShared by ${b.ownerName || 'the workspace'}`}${pullHint}`}>
         <BotFace bot={b} />
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.name}</span>
         <span style={dot(st)} />
       </button>
     )
   }
-  const mine = bots.filter(b => b.isOwner), shared = bots.filter(b => !b.isOwner)
   return (
     <div data-agent-list style={{
       position: 'absolute', right: '100%', top: 0, bottom: 0, width: SIDE, marginRight: -1, boxSizing: 'border-box',
@@ -109,18 +156,45 @@ const Agents: React.FC<{ box: ChatBox; shown: string }> = ({ box, shown }) => {
           <span style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>Claude</span>
           <span style={dot(claudeBusy ? 'working' : 'idle')} />
         </button>
-        {mine.length > 0 && <div style={heading}>YOUR KREA BOTS</div>}
-        {mine.map(row)}
-        {shared.length > 0 && <div style={heading}>SHARED KREA BOTS</div>}
-        {shared.map(row)}
+        {groups.length > 0 && <div style={heading}>GROUP CHATS</div>}
+        {groups.map(g => {
+          const st = status[g.id] ?? 'idle'
+          return (
+            <button key={g.id} data-agent-row={g.id} style={rowStyle(shown === g.id)} onPointerDown={pick(g.id)} title={`${g.name} · ${STATUS[st].words}\nA group chat at Krea: your words go to its lead bot, or to the bot you name with @Name${pullHint}`}>
+              <GroupFace />
+              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.name}</span>
+              <span data-row-x role="button" aria-label={`Take ${g.name} off the list`} title="Take this group chat off the list (it stays at Krea)"
+                onClick={e => { e.stopPropagation(); if (shown === g.id) showAgent(box.id, ''); removeGroup(g.id) }}
+                style={{ color: 'rgba(255,255,255,0.4)', fontSize: 10, padding: '0 2px', flexShrink: 0 }}>✕</span>
+              <span style={dot(st)} />
+            </button>
+          )
+        })}
+        {main.length > 0 && <div style={heading}>KREA BOTS</div>}
+        {main.map(row)}
+        {/* The rarely used bots: one line that is always there, lit while its list is open. */}
+        {rare.length > 0 && (
+          <button data-agent-rare aria-pressed={rareOpen} onClick={() => setRareOpen(!rareOpen)}
+            title="Bots you have not talked to from here in the last 30 days. Click to show or hide them."
+            style={{ ...rowStyle(false), height: 24, marginTop: 5, fontSize: 9, letterSpacing: 0.8, color: rareOpen ? '#fff' : 'rgba(255,255,255,0.45)', background: rareOpen ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.04)' }}>
+            <span style={{ flex: 1 }}>RARELY USED</span><span>{rare.length}</span><span style={{ fontSize: 10 }}>▾</span>
+          </button>
+        )}
+        {rareOpen && rare.map(row)}
       </div>
-      {/* One line of fixed height: the list asked for again, and how that went. */}
-      <div style={{ height: 30, display: 'flex', alignItems: 'center', gap: 6, padding: '0 6px', borderTop: '1px solid rgba(255,255,255,0.08)', flexShrink: 0 }}>
+      {/* One line of fixed height: the list asked for again, a group chat added, and how that went. */}
+      <div style={{ height: 30, display: 'flex', alignItems: 'center', gap: 5, padding: '0 6px', borderTop: '1px solid rgba(255,255,255,0.08)', flexShrink: 0 }}>
         <button style={{ ...small, padding: '2px 7px', opacity: loading ? 0.35 : 1, cursor: loading ? 'default' : 'pointer' }} disabled={loading}
           title="Ask Krea for the list of bots again" aria-label="Refresh the list of Krea bots" onClick={() => void loadBots()}>↻</button>
-        <span title={error || undefined} style={{ flex: 1, minWidth: 0, fontSize: 10.5, color: error && !loading ? '#ffb0b0' : 'rgba(255,255,255,0.45)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {loading ? 'Asking Krea…' : error ? error : bots.length ? `${bots.length} Krea bots` : 'No Krea bots yet'}
-        </span>
+        <button data-agent-add-group aria-pressed={adding} style={{ ...small, padding: '2px 6px', ...(adding ? { background: 'rgba(255,255,255,0.22)', color: '#fff' } : {}) }}
+          title="Add a Krea group chat: paste its link (krea.ai/bots/c/…) and press Enter" onClick={() => setAdding(v => !v)}>+ Group</button>
+        {adding
+          ? <input autoFocus value={link} onChange={e => setLink(e.target.value)} placeholder="Paste link"
+              onKeyDown={e => { if (e.key === 'Enter') add(); else if (e.key === 'Escape') setAdding(false) }}
+              style={{ flex: 1, minWidth: 0, height: 20, boxSizing: 'border-box', background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 4, color: '#fff', fontSize: 10.5, padding: '0 4px', outline: 'none', fontFamily: 'inherit' }} />
+          : <span title={error || undefined} style={{ flex: 1, minWidth: 0, fontSize: 10.5, color: (error || disconnected) && !loading ? '#ffb0b0' : 'rgba(255,255,255,0.45)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {loading ? 'Asking Krea…' : disconnected ? 'Krea disconnected' : error ? error : bots.length ? `${bots.length} bots` : 'No bots yet'}
+            </span>}
       </div>
     </div>
   )
@@ -130,26 +204,50 @@ const Agents: React.FC<{ box: ChatBox; shown: string }> = ({ box, shown }) => {
 const Box: React.FC<{ box: ChatBox; index: number; count: number }> = ({ box, index, count }) => {
   // Whose conversation is shown: a Krea bot's (when it is still on the list), else Claude's.
   const bot = useKreaBots(s => box.agent ? s.bots.find(b => b.id === box.agent) : undefined)
-  const busy = useAgentChat(s => !!s.busy[talkKey(box.id, bot?.id)])
-  const lines = bot ? box.talks?.[bot.id]?.lines ?? NO_LINES : box.lines
-  const who = bot ? bot.name : 'Claude'
+  // ... or a group chat's.
+  const group = useKreaBots(s => box.agent ? s.groups.find(g => g.id === box.agent) : undefined)
+  const allBots = useKreaBots(s => s.bots)
+  const agentId = bot?.id ?? group?.id
+  const busy = useAgentChat(s => !!s.busy[talkKey(box.id, agentId)])
+  const lines = agentId ? box.talks?.[agentId]?.lines ?? NO_LINES : box.lines
+  const who = bot?.name ?? group?.name ?? 'Claude'
+  // The window wears its agent's colour (the bot's own at Krea), with its icon and name on top.
+  const tint = bot?.color ?? (group ? GROUP_COLOR : undefined)
+  const ink = tint ? inkOn(tint) : '#fff'
+  const headBtn: React.CSSProperties = tint ? { ...small, background: 'rgba(0,0,0,0.38)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff' } : small
   // What is typed and not yet sent is kept apart for each agent.
   const [drafts, setDrafts] = React.useState<Record<string, string>>({})
-  const draft = drafts[bot?.id ?? ''] ?? ''
-  const setDraft = (v: string) => setDrafts(d => ({ ...d, [bot?.id ?? '']: v }))
+  const draft = drafts[agentId ?? ''] ?? ''
+  const setDraft = (v: string) => setDrafts(d => ({ ...d, [agentId ?? '']: v }))
+  // In a group chat, an @ being typed: the bots it could name. Tab takes the first.
+  const at = group ? /(^|\s)@([^\s@]*)$/.exec(draft) : null
+  const named = at ? allBots.filter(b => b.name.toLowerCase().startsWith(at[2].toLowerCase())).slice(0, 6) : []
+  const nameIt = () => { if (at && named[0]) setDraft(draft.slice(0, draft.length - at[2].length) + named[0].name + ' ') }
+  // Dropped on the canvas, it stays on its canvas spot as the view moves.
+  const pan = useCanvasStore(s => box.world ? s.pan : NO_PAN)
+  const zoom = useCanvasStore(s => box.world ? s.zoom : 1)
   const listRef = React.useRef<HTMLDivElement>(null)
   // The newest line stays in view.
   React.useEffect(() => { const el = listRef.current; if (el) el.scrollTop = el.scrollHeight }, [lines, busy])
 
   const send = () => {
     if (!draft.trim() || busy) return
-    if (bot) void sendToBot(box.id, bot.id, draft); else void sendChat(box.id, draft)
+    if (agentId) void sendToBot(box.id, agentId, draft); else void sendChat(box.id, draft)
     setDraft('')
   }
   // Its place: where it was dragged to, or its turn in the row from the right.
-  const place: React.CSSProperties = box.at
-    ? { left: Math.max(SIDE, Math.min(window.innerWidth - 80, box.at.x)), top: Math.max(0, Math.min(window.innerHeight - 40, box.at.y)) }
-    : { right: BOX.right + index * (BOX.width + SIDE + BOX.gap), bottom: BOX.bottom }
+  const side = box.solo ? 0 : SIDE
+  const place: React.CSSProperties = box.world
+    ? { left: Math.round(pan.x + box.world.x * zoom), top: Math.round(pan.y + box.world.y * zoom) }
+    : box.at
+      ? { left: Math.max(side, Math.min(window.innerWidth - 80, box.at.x)), top: Math.max(0, Math.min(window.innerHeight - 40, box.at.y)) }
+      : { right: BOX.right + index * (BOX.width + SIDE + BOX.gap), bottom: BOX.bottom }
+  const free = !!(box.world || box.at)
+  // Pinned to the screen, or (unlit) dropped on the canvas where it is now.
+  const pin = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.closest('[data-agent-chat]')!.getBoundingClientRect()
+    pinChatBox(box.id, !!box.world, { x: r.left, y: r.top })
+  }
   // Dragged by its header; it follows the mouse, and stays where it is let go.
   const drag = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return
@@ -193,42 +291,45 @@ const Box: React.FC<{ box: ChatBox; index: number; count: number }> = ({ box, in
       onPointerDown={e => e.stopPropagation()}
       style={{
         position: 'fixed', ...place, width: w, height: h, zIndex: 9000,
-        ...(k !== 1 ? { transform: `scale(${k})`, transformOrigin: box.at ? '0 0' : '100% 100%' } : {}),
+        ...(k !== 1 ? { transform: `scale(${k})`, transformOrigin: free ? '0 0' : '100% 100%' } : {}),
       }}
     >
-      <Agents box={box} shown={bot?.id ?? ''} />
+      {!box.solo && <Agents box={box} shown={agentId ?? ''} />}
       {/* The box itself; the grips it is sized by lie over it, corners included. */}
       <div style={{
         width: '100%', height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
-        background: 'rgba(20,21,27,0.97)', border: '1px solid rgba(255,255,255,0.14)', borderRadius: '0 12px 12px 0',
+        background: 'rgba(20,21,27,0.97)', border: `1px solid ${tint ?? 'rgba(255,255,255,0.14)'}`, borderRadius: box.solo ? 12 : '0 12px 12px 0',
         boxShadow: '0 12px 40px rgba(0,0,0,0.55)', color: '#fff', fontSize: 13, overflow: 'hidden',
       }}>
-      <div onPointerDown={drag} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '9px 10px 9px 12px', borderBottom: '1px solid rgba(255,255,255,0.08)', flexShrink: 0, cursor: 'grab', userSelect: 'none' }}>
-        <span style={{ width: 9, height: 9, borderRadius: 5, background: bot?.color ?? ACCENT, flexShrink: 0, boxSizing: 'border-box', border: bot ? '1px solid rgba(255,255,255,0.35)' : 'none' }} />
-        <span style={{ fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={bot?.role}>{who}{count > 1 ? ` ${index + 1}` : ''}</span>
-        <button style={small} title="Another chat box, with a history of its own" onClick={addChatBox}>New box</button>
-        <button style={small} title={bot ? `Start a fresh conversation with ${who} in this box: a new chat at Krea` : 'Start a fresh conversation in this box: Claude will not remember this one'} onClick={() => newChat(box.id, bot?.id)}>New conversation</button>
-        <button style={small} title={count > 1 ? 'Close this box: what was said in it goes' : 'Put the box away'} aria-label="Close" onClick={() => closeChatBox(box.id)}>✕</button>
+      <div onPointerDown={drag} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '9px 10px 9px 12px', borderBottom: '1px solid rgba(255,255,255,0.08)', flexShrink: 0, cursor: 'grab', userSelect: 'none', ...(tint ? { background: tint, color: ink } : {}) }}>
+        {bot ? <BotFace bot={bot} /> : group ? <GroupFace /> : <span style={{ width: 9, height: 9, borderRadius: 5, background: ACCENT, flexShrink: 0 }} />}
+        <span style={{ fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={bot?.role}>{who}{!agentId && count > 1 ? ` ${index + 1}` : ''}</span>
+        <button style={headBtn} title="Another chat box, with a history of its own" onClick={addChatBox}>New box</button>
+        <button style={headBtn} title={group ? 'Clear what was said here: the group chat itself stays as it is at Krea' : agentId ? `Start a fresh conversation with ${who} in this box: a new chat at Krea` : 'Start a fresh conversation in this box: Claude will not remember this one'} onClick={() => newChat(box.id, agentId)}>New chat</button>
+        <button data-chat-pin aria-pressed={!box.world} style={{ ...headBtn, ...(box.world ? { opacity: 0.55 } : { background: tint ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.85)', color: '#16171c' }) }} title="Lit: pinned to the screen. Unlit: dropped on the canvas, where it stays by the work as you move the view." onClick={pin}>Pin</button>
+        <button style={headBtn} title={count > 1 ? 'Close this box: what was said in it goes' : 'Put the box away'} aria-label="Close" onClick={() => closeChatBox(box.id)}>✕</button>
       </div>
       <div ref={listRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 7 }}>
         {lines.length === 0 && (
           <div style={{ margin: 'auto', textAlign: 'center', color: 'rgba(255,255,255,0.45)', lineHeight: 1.5, padding: '0 18px' }}>
             {bot
               ? <>{bot.role}<br /><br />What you type here goes to {who} at Krea. Its work comes back as cards, filed behind the card it was made from. It spends Krea credits.</>
+              : group
+              ? <>What you type here goes to this group chat at Krea: to its lead bot, or to the bot you name with @Name. Their work comes back as cards. It spends Krea credits.</>
               : 'Ask Claude to work on the canvas with you. It can read your cards and decks, make new ones, and change what you ask it to.'}
           </div>
         )}
         {lines.map(l => l.who === 'did'
           ? <div key={l.id} style={{ alignSelf: 'flex-start', color: ACCENT, fontSize: 11.5, padding: '0 4px' }}>▸ {l.text}</div>
-          : <div key={l.id} style={{ ...bubble(l.who), ...(l.who === 'bot' && bot ? { borderLeft: `3px solid ${bot.color}` } : {}), maxWidth: '88%', padding: '7px 10px', borderRadius: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>{l.who === 'claude' || l.who === 'bot' ? words(l.text) : l.text}</div>)}
+          : <div key={l.id} style={{ ...bubble(l.who), ...(l.who === 'bot' && tint ? { borderLeft: `3px solid ${tint}` } : {}), maxWidth: '88%', padding: '7px 10px', borderRadius: 10, lineHeight: 1.4, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>{l.who === 'claude' || l.who === 'bot' ? words(l.text) : l.text}</div>)}
       </div>
       {/* One line of fixed height, always there, so nothing shifts when Claude starts or stops. */}
-      <div style={{ height: 20, padding: '0 14px', fontSize: 11.5, color: 'rgba(255,255,255,0.5)', flexShrink: 0 }}>{busy ? `${who} is working…` : ''}</div>
+      <div style={{ height: 20, padding: '0 14px', fontSize: 11.5, color: 'rgba(255,255,255,0.5)', flexShrink: 0 }}>{busy ? `${who} is working…` : named.length ? `Tab: ${named.map(b => '@' + b.name).join('  ')}` : ''}</div>
       <div style={{ display: 'flex', gap: 8, padding: '0 10px 10px', flexShrink: 0 }}>
         <textarea
           value={draft}
           onChange={e => setDraft(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
+          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } else if (e.key === 'Tab' && named.length) { e.preventDefault(); nameIt() } }}
           placeholder={`Say something to ${who}`}
           rows={2}
           style={{
@@ -244,7 +345,7 @@ const Box: React.FC<{ box: ChatBox; index: number; count: number }> = ({ box, in
             style={{ flex: 1, borderRadius: 6, border: 'none', fontSize: 12, fontWeight: 600, cursor: busy || !draft.trim() ? 'default' : 'pointer', background: ACCENT, color: '#fff', opacity: busy || !draft.trim() ? 0.35 : 1 }}
           >Send</button>
           <button
-            onClick={() => stopChat(box.id, bot?.id)} disabled={!busy}
+            onClick={() => stopChat(box.id, agentId)} disabled={!busy}
             style={{ flex: 1, borderRadius: 6, border: '1px solid rgba(255,255,255,0.2)', fontSize: 12, cursor: busy ? 'pointer' : 'default', background: 'transparent', color: '#fff', opacity: busy ? 1 : 0.35 }}
           >Stop</button>
         </div>

@@ -26,7 +26,7 @@
 import { create } from 'zustand'
 import { blocksOf, resultText, runClaude, type RunEvent } from './agentRun'
 import { agentHold, agentRest, agentSpotOfCard, useAgentCursor } from './agentCursor'
-import { botBrief, botById, isKreaTool, setBotStatus, useKreaBots, type BotStatus } from './kreaBots'
+import { botBrief, botById, countUse, groupBrief, groupById, isKreaTool, noteConnector, setBotStatus, useKreaBots, type BotStatus } from './kreaBots'
 import { useBoardsStore } from '../store/boardsStore'
 import { useCanvasStore } from '../store/canvasStore'
 
@@ -62,6 +62,12 @@ export interface ChatBox {
   agent?: string
   /** The talks with Krea bots held in this box, by bot id. */
   talks?: Record<string, BotTalk>
+  /** A window pulled out for one bot (or group chat): it shows only that
+   *  agent's conversation, with no list of agents beside it. */
+  solo?: boolean
+  /** Dropped on the canvas: where its top-left is, canvas units, so it
+   *  stays by the work as the view moves. Absent: pinned to the screen. */
+  world?: { x: number; y: number }
 }
 
 interface AgentChatState {
@@ -90,7 +96,7 @@ function load(): ChatBox[] {
 function soundTalks(b: ChatBox): ChatBox {
   if (!b.talks || typeof b.talks !== 'object') return { ...b, talks: undefined, agent: undefined }
   const talks = Object.fromEntries(Object.entries(b.talks).filter(([, t]) => t && Array.isArray(t.lines) && typeof t.session === 'string'))
-  return { ...b, talks, agent: typeof b.agent === 'string' ? b.agent : undefined }
+  return { ...b, talks, agent: typeof b.agent === 'string' ? b.agent : undefined, world: b.world && typeof b.world.x === 'number' && typeof b.world.y === 'number' ? b.world : undefined }
 }
 
 /** Were the boxes on screen when the app was last closed or reloaded? */
@@ -146,14 +152,45 @@ export function closeChatBox(boxId: string): void {
   useAgentChat.setState(s => ({ boxes: s.boxes.filter(b => b.id !== boxId) }))
 }
 
-/** A box dragged to a place of its own. */
+/** A screen spot, as the canvas spot under it. */
+const worldOf = (at: { x: number; y: number }): { x: number; y: number } => {
+  const { pan, zoom } = useCanvasStore.getState()
+  return { x: (at.x - pan.x) / zoom, y: (at.y - pan.y) / zoom }
+}
+
+/** A box dragged to a place of its own (screen px; one on the canvas keeps the canvas spot under it). */
 export function moveChatBox(boxId: string, at: { x: number; y: number }): void {
-  patch(boxId, b => ({ ...b, at }))
+  patch(boxId, b => ({ ...b, at, ...(b.world ? { world: worldOf(at) } : {}) }))
+}
+
+/** Pin a box to the screen, or (off) drop it on the canvas where it is now:
+ *  `at` is its top-left on screen at this moment. */
+export function pinChatBox(boxId: string, pinned: boolean, at: { x: number; y: number }): void {
+  patch(boxId, b => ({ ...b, at, world: pinned ? undefined : worldOf(at) }))
+}
+
+/** Pull agent `agentId` (a Krea bot or group chat) out of box `boxId` into
+ *  a window of its own at `at`: just that conversation. What was said with
+ *  it in the box goes along, unless it is being worked in right now. */
+export function pullOutAgent(boxId: string, agentId: string, at: { x: number; y: number }): void {
+  const st = useAgentChat.getState()
+  const from = st.boxes.find(b => b.id === boxId)
+  if (!from) return
+  const moving = st.busy[talkKey(boxId, agentId)] ? undefined : from.talks?.[agentId]
+  const made: ChatBox = { id: newId(), lines: [], session: '', agent: agentId, solo: true, at, ...(moving ? { talks: { [agentId]: moving } } : {}) }
+  useAgentChat.setState(s => ({
+    boxes: [...s.boxes.map(b => {
+      if (b.id !== boxId || !moving) return b
+      const talks = { ...b.talks }
+      delete talks[agentId]
+      return { ...b, talks, agent: b.agent === agentId ? undefined : b.agent }
+    }), made],
+  }))
 }
 
 /** A box reshaped (an edge or corner dragged) or scaled whole (Shift + a corner). */
 export function shapeChatBox(boxId: string, to: { at: { x: number; y: number }; size: { w: number; h: number }; scale: number }): void {
-  patch(boxId, b => ({ ...b, at: to.at, size: to.size, scale: to.scale === 1 ? undefined : to.scale }))
+  patch(boxId, b => ({ ...b, at: to.at, ...(b.world ? { world: worldOf(to.at) } : {}), size: to.size, scale: to.scale === 1 ? undefined : to.scale }))
 }
 
 /** The few words shown for a tool Claude used: its own (`doing`), or the tool's name in plain words. */
@@ -166,6 +203,7 @@ function didText(name: string, input: Record<string, unknown> | undefined): stri
 }
 
 function take(boxId: string, ev: RunEvent): void {
+  noteConnector(ev)
   if (typeof ev.session_id === 'string' && ev.type === 'system' && ev.subtype === 'init') patch(boxId, b => ({ ...b, session: ev.session_id as string }))
   if (ev.type === 'assistant') {
     for (const b of blocksOf(ev)) {
@@ -223,7 +261,7 @@ export function stopChat(boxId: string, botId?: string): void {
   const was = stoppers.get(key)
   was?.abort()
   if (!botId || !was) return
-  const chatId = useAgentChat.getState().boxes.find(b => b.id === boxId)?.talks?.[botId]?.chatId
+  const chatId = groupById(botId)?.id ?? useAgentChat.getState().boxes.find(b => b.id === boxId)?.talks?.[botId]?.chatId
   // The go-between is stopped; the bot itself is told too, quietly.
   if (chatId) void runClaude({ text: `VidBars: the artist pressed Stop on their Krea bot. Call the Krea connector's stop_bot once with chatId ${chatId}, then answer with the one word: stopped. Do nothing else.` }, undefined, () => {}).catch(() => {})
 }
@@ -274,14 +312,15 @@ const STATUS_WORDS: Record<BotStatus, string> = { idle: 'stopped', working: 'wor
  *  tools Claude has called in this run, by call id, so what each hands back
  *  is known for what it is. */
 function takeBot(boxId: string, botId: string, ev: RunEvent, tools: Map<string, string>): void {
+  noteConnector(ev)
   if (typeof ev.session_id === 'string' && ev.type === 'system' && ev.subtype === 'init') patchTalk(boxId, botId, t => ({ ...t, session: ev.session_id as string }))
   if (ev.type === 'assistant') {
     for (const b of blocksOf(ev)) {
-      if (b.type === 'text' && b.text?.trim()) add(boxId, 'bot', b.text.trim(), botId)
+      if (b.type === 'text' && b.text?.trim()) { add(boxId, 'bot', b.text.trim(), botId); countUse(botId, false) }
       else if (b.type === 'tool_use' && b.name) {
         const bots = ['send_to_bot', 'wait_for_bot', 'get_bot_chat', 'stop_bot'].find(t => isKreaTool(b.name, t))
         if (bots && b.id) tools.set(b.id, bots)
-        if (bots === 'send_to_bot') add(boxId, 'did', `Sent to ${botById(botId)?.name ?? 'the bot'}`, botId)
+        if (bots === 'send_to_bot') add(boxId, 'did', `Sent to ${botById(botId)?.name ?? groupById(botId)?.name ?? 'the bot'}`, botId)
         // Work on the canvas for the bot shows by its own words, as Claude's does.
         const doing = typeof b.input?.doing === 'string' ? b.input.doing.trim() : ''
         if (doing) add(boxId, 'did', doing, botId)
@@ -293,7 +332,7 @@ function takeBot(boxId: string, botId: string, ev: RunEvent, tools: Map<string, 
       // Read loosely: how Krea words these may change, the few things needed here should not.
       const raw = resultText(b)
       const chatId = /"chatId"\s*:\s*"([0-9a-f-]{36})"/i.exec(raw)?.[1]
-      if (chatId) patchTalk(boxId, botId, t => t.chatId === chatId ? t : { ...t, chatId })
+      if (chatId && !groupById(botId)) patchTalk(boxId, botId, t => t.chatId === chatId ? t : { ...t, chatId })
       const st = /"status"\s*:\s*"(working|needs_input|done|failed|stopped)"/.exec(raw)?.[1]
       if (!st) continue
       const status: BotStatus = st === 'stopped' ? 'idle' : st as BotStatus
@@ -311,17 +350,19 @@ function takeBot(boxId: string, botId: string, ev: RunEvent, tools: Map<string, 
   }
 }
 
-/** Say `text` to Krea bot `botId` in box `boxId`. One message at a time to
- *  a bot in a box; Claude's own conversation in the box is free meanwhile. */
+/** Say `text` to Krea bot `botId` in box `boxId` (or in the group chat of
+ *  that id). One message at a time to a bot in a box; Claude's own
+ *  conversation in the box is free meanwhile. */
 export async function sendToBot(boxId: string, botId: string, text: string): Promise<void> {
   const t = text.trim()
   const st = useAgentChat.getState()
   const box = st.boxes.find(b => b.id === boxId)
-  const bot = botById(botId)
+  const bot = botById(botId), group = groupById(botId)
   const key = talkKey(boxId, botId)
-  if (!t || !box || !bot || st.busy[key]) return
+  if (!t || !box || !(bot || group) || st.busy[key]) return
   const talk = box.talks?.[botId] ?? NO_TALK
   add(boxId, 'me', t, botId)
+  countUse(botId, true)
   setBusy(key, true)
   setBotStatus(botId, 'working', 'starting')
   agentHold(botId, 'starting', startSpot())
@@ -329,7 +370,7 @@ export async function sendToBot(boxId: string, botId: string, text: string): Pro
   stoppers.set(key, stopper)
   const tools = new Map<string, string>()
   try {
-    await runClaude({ text: botBrief(bot, talk.chatId) + t, session: talk.session, agent: botId }, stopper.signal, ev => takeBot(boxId, botId, ev, tools))
+    await runClaude({ text: (bot ? botBrief(bot, talk.chatId) : groupBrief(group!)) + t, session: talk.session, agent: botId }, stopper.signal, ev => takeBot(boxId, botId, ev, tools))
     // Claude stopped waiting while the bot was still at it: it is not working here any more.
     if (useKreaBots.getState().status[botId] === 'working') setBotStatus(botId, 'idle', '')
   } catch (e) {

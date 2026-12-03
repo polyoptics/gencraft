@@ -1,7 +1,7 @@
 import React from 'react'
 import { useCanvasStore } from '../../store/canvasStore'
 import { AGENT_GLIDE_MS, useAgentCursor, type AgentPointer } from '../../utils/agentCursor'
-import { useKreaBots } from '../../utils/kreaBots'
+import { GROUP_COLOR, useKreaBots } from '../../utils/kreaBots'
 import { isTilted, screenOf, useTiltStore } from '../../store/tiltStore'
 
 const COLOR = '#d97757'
@@ -17,9 +17,11 @@ const inkOn = (hex: string): string => {
 export const AgentCursor: React.FC = () => {
   const pointers = useAgentCursor(s => s.pointers)
   const bots = useKreaBots(s => s.bots)
+  const groups = useKreaBots(s => s.groups)
   return <>{Object.entries(pointers).map(([key, p]) => {
     const bot = key ? bots.find(b => b.id === key) : undefined
-    return <Pointer key={key} p={p} name={key ? bot?.name ?? 'Krea bot' : 'Claude'} color={bot?.color ?? COLOR} />
+    const group = key && !bot ? groups.find(g => g.id === key) : undefined
+    return <Pointer key={key} p={p} name={key ? bot?.name ?? group?.name ?? 'Krea bot' : 'Claude'} color={bot?.color ?? (group ? GROUP_COLOR : COLOR)} />
   })}</>
 }
 
