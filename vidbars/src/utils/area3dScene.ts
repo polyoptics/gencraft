@@ -13,6 +13,7 @@ import { faceBlocks } from './cardGrid'
 import { detailShown } from './cardTypes'
 import { drawnRect } from './effectCards'
 import { isShut } from './deckTree'
+import { rowOf } from './primaryCard'
 import { useViewport3DStore, type ViewportWindow3D } from '../store/viewport3dStore'
 import { magnetRadiusForZoom, viewportVisualRect } from './viewportDocking'
 import { useNotesStore } from '../store/notesStore'
@@ -99,7 +100,7 @@ export function dataKey(key: string): string {
   const front = frontShowing(g, bs.groups)
   if (front) return `card:${front.id}`
   // A model it shows for one of its details: that model card's settings.
-  const linked = linkedModelCard(g, bs.groups, bs.boards)
+  const linked = stoodModelCard(g, bs.groups, bs.boards)
   return linked ? `card:${linked.id}` : key
 }
 
@@ -154,6 +155,21 @@ export function linkedModelCard(g: ProjectGroup, groups: ProjectGroup[], boards:
     if (modelOfCard(card, boards)) return card
   }
   return undefined
+}
+/** The model card `g` stands up over its own face in 3D: linkedModelCard,
+ *  unless that card is laid out with `g` in the same open deck (or is on
+ *  the face of a closed deck in it). There its 3D model stands on its own
+ *  card, so it is seen once (Brian 2026-12-04: "when we open the deck, we
+ *  see the model twice ... We'll just put the models back on the cards if
+ *  the deck's open"). Closed or fanned, and for a model card elsewhere on
+ *  the canvas, `g` stands it as before. */
+export function stoodModelCard(g: ProjectGroup, groups: ProjectGroup[], boards: Record<string, BoardData>): ProjectGroup | undefined {
+  const card = linkedModelCard(g, groups, boards)
+  if (!card) return undefined
+  const row = rowOf(g.id)
+  if (!row) return card
+  const seen = isHiddenDeckMember(card) ? frontShowing(card, groups) : card
+  return seen && seen.id !== g.id && row.includes(seen.id) ? undefined : card
 }
 /** The member a closed or fanned deck's front card `g` shows on its face,
  *  when that is not the front card itself. */
