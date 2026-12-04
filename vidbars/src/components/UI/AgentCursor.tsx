@@ -1,7 +1,8 @@
 import React from 'react'
 import { useCanvasStore } from '../../store/canvasStore'
 import { AGENT_GLIDE_MS, useAgentCursor, type AgentPointer } from '../../utils/agentCursor'
-import { GROUP_COLOR, PERSON_COLOR, useKreaBots } from '../../utils/kreaBots'
+import { GROUP_COLOR, PERSON_COLOR, useKreaBots, type KreaBot } from '../../utils/kreaBots'
+import { BotFace } from './AgentChat'
 import { isTilted, screenOf, useTiltStore } from '../../store/tiltStore'
 
 const COLOR = '#d97757'
@@ -20,17 +21,19 @@ export const AgentCursor: React.FC = () => {
   const groups = useKreaBots(s => s.groups)
   const people = useKreaBots(s => s.people)
   return <>{Object.entries(pointers).map(([key, p]) => {
-    const bot = key ? bots.find(b => b.id === key) : undefined
-    const group = key && !bot ? groups.find(g => g.id === key) : undefined
-    const person = key && !bot && !group ? people.find(x => x.id === key) : undefined
-    return <Pointer key={key} p={p} name={key ? bot?.name ?? group?.name ?? person?.name ?? 'Krea bot' : 'Claude'} color={bot?.color ?? (group ? GROUP_COLOR : person ? PERSON_COLOR : COLOR)} />
+    // Its own agent, or the one whose colours it wears (Claude's, while a bot works for Claude).
+    const who = key || p.as || ''
+    const bot = who ? bots.find(b => b.id === who) : undefined
+    const group = who && !bot ? groups.find(g => g.id === who) : undefined
+    const person = who && !bot && !group ? people.find(x => x.id === who) : undefined
+    return <Pointer key={key} p={p} bot={bot} name={bot?.name ?? group?.name ?? person?.name ?? (key ? 'Krea bot' : 'Claude')} color={bot?.color ?? (group ? GROUP_COLOR : person ? PERSON_COLOR : COLOR)} />
   })}</>
 }
 
 /** One agent's pointer and its bubble. Fixed over everything, takes no
  *  presses. It glides between the spots it is sent to; while the view
  *  itself is being moved it rides along without lag. */
-const Pointer: React.FC<{ p: AgentPointer; name: string; color: string }> = ({ p, name, color }) => {
+const Pointer: React.FC<{ p: AgentPointer; name: string; color: string; bot?: KreaBot }> = ({ p, name, color, bot }) => {
   const { shown, at, text, gliding } = p
   const ink = inkOn(color)
   const pan = useCanvasStore(s => s.pan)
@@ -79,6 +82,7 @@ const Pointer: React.FC<{ p: AgentPointer; name: string; color: string }> = ({ p
         background: color, color: ink, fontSize: 12, lineHeight: 1.3, fontWeight: 600,
         boxShadow: '0 2px 8px rgba(0,0,0,0.45)', whiteSpace: 'normal', overflowWrap: 'anywhere',
       }}>
+        {bot && <span style={{ display: 'inline-block', verticalAlign: -4, marginRight: 5 }}><BotFace bot={bot} /></span>}
         <span style={{ opacity: 0.8, fontWeight: 500 }}>{name}</span>{text ? ` · ${text}` : ''}
       </div>
     </div>

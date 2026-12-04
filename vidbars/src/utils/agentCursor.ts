@@ -27,6 +27,12 @@ export interface AgentPointer {
   /** Kept on screen while its agent works (a Krea bot on a job), instead
    *  of leaving a few seconds after its last move. */
   held?: boolean
+  /** Whose colours, name and face it wears, when not its own: Claude's
+   *  pointer while a Krea bot works for Claude (Brian 2026-12-04: "to help
+   *  sell the fact that the agents are working when Claude's mouse moves,
+   *  we'll just change the colors and stuff on that"). A bot's, group
+   *  chat's or person's id. */
+  as?: string
 }
 
 interface AgentCursorState {
@@ -66,7 +72,8 @@ function leaveLater(key: string): void {
  *  `text`. It leaves by itself a few seconds after the last call. `key`:
  *  whose pointer, when it is not the agent whose request is being done. */
 export function agentPoint(text: string, at?: { x: number; y: number } | null, key: string = speaker): void {
-  put(key, p => ({ ...p, shown: true, text, at: at === undefined ? p.at : at, gliding: at !== undefined || p.gliding }))
+  // Colours it wore for a bot are kept while it is on screen; coming back, it is itself again.
+  put(key, p => ({ ...p, shown: true, text, at: at === undefined ? p.at : at, gliding: at !== undefined || p.gliding, as: p.shown ? p.as : undefined }))
   if (at !== undefined) {
     clearTimeout(land.get(key))
     land.set(key, setTimeout(() => put(key, p => ({ ...p, gliding: false })), AGENT_GLIDE_MS + 60))
@@ -85,6 +92,12 @@ export function agentRest(key: string, text?: string): void {
   if (!useAgentCursor.getState().pointers[key]) return
   put(key, p => ({ ...p, held: false, text: text ?? p.text }))
   leaveLater(key)
+}
+
+/** Pointer `key` wears agent `as`'s colours, name and face; with none, its own again. */
+export function agentWear(key: string, as?: string): void {
+  const p = useAgentCursor.getState().pointers[key]
+  if (p ? p.as !== as : !!as) put(key, x => ({ ...x, as }))
 }
 
 /** The spot on a card the pointer rests on: a little in from its top-left. */

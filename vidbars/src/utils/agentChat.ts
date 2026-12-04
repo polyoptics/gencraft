@@ -25,7 +25,7 @@
 
 import { create } from 'zustand'
 import { blocksOf, resultText, runClaude, type RunEvent } from './agentRun'
-import { agentHold, agentRest, agentSpotOfCard, useAgentCursor } from './agentCursor'
+import { agentHold, agentRest, agentSpotOfCard, agentWear, useAgentCursor } from './agentCursor'
 import { botBrief, botById, groupBrief, groupById, personBrief, personById, isKreaTool, noteChat, noteConnector, setBotStatus, useKreaBots, type BotStatus } from './kreaBots'
 import { useBoardsStore } from '../store/boardsStore'
 import { useCanvasStore } from '../store/canvasStore'
@@ -213,13 +213,61 @@ function didText(name: string, input: Record<string, unknown> | undefined): stri
   return name.replace(/^mcp__/, '').replace(/^vidbars__/, '').replace(/__/g, ': ').replace(/_/g, ' ')
 }
 
-function take(boxId: string, ev: RunEvent): void {
+/** The bot at work, out of what a Krea bots tool handed back: the first of
+ *  those it says are working (by id or name), read loosely. */
+function workingBot(raw: string): string | undefined {
+  try {
+    const w = (JSON.parse(raw) as { working?: unknown }).working
+    for (const x of Array.isArray(w) ? w : []) {
+      const o = x as { id?: unknown; botId?: unknown; name?: unknown } | string
+      const id = typeof o === 'string' ? o : typeof o?.id === 'string' ? o.id : typeof o?.botId === 'string' ? o.botId : ''
+      const name = typeof o === 'string' ? o : typeof o?.name === 'string' ? o.name : ''
+      const bot = useKreaBots.getState().bots.find(b => b.id === id || (!!name && b.name === name))
+      if (bot) return bot.id
+    }
+  } catch { /* cut short */ }
+  return undefined
+}
+
+/** Which bot each Krea chat opened by Claude is with, by chat id. */
+const chatBot = new Map<string, string>()
+
+/** One event of Claude's own run. `tools`: the Krea bots tools it has
+ *  called in this run, by call id, with the bot or chat each was for. */
+function take(boxId: string, ev: RunEvent, tools: Map<string, string>): void {
   noteConnector(ev)
   if (typeof ev.session_id === 'string' && ev.type === 'system' && ev.subtype === 'init') patch(boxId, b => ({ ...b, session: ev.session_id as string }))
   if (ev.type === 'assistant') {
     for (const b of blocksOf(ev)) {
       if (b.type === 'text' && b.text?.trim()) add(boxId, 'claude', b.text.trim())
-      else if (b.type === 'tool_use' && b.name) { const d = didText(b.name, b.input); if (d) add(boxId, 'did', d) }
+      else if (b.type === 'tool_use' && b.name) {
+        const d = didText(b.name, b.input); if (d) add(boxId, 'did', d)
+        // Work handed to a Krea bot: Claude's pointer wears that bot's colours while it works.
+        if (b.id && ['send_to_bot', 'wait_for_bot'].some(t => isKreaTool(b.name, t))) {
+          const botId = typeof b.input?.botId === 'string' ? b.input.botId.toLowerCase() : ''
+          const chatId = typeof b.input?.chatId === 'string' ? b.input.chatId.toLowerCase() : ''
+          const who = (botId && botById(botId) ? botId : '') || chatBot.get(chatId) || (groupById(chatId) ? chatId : '')
+          tools.set(b.id, who)
+          if (who && isKreaTool(b.name, 'send_to_bot')) { agentWear('', who); agentHold('', 'starting', startSpot()) }
+        }
+      }
+    }
+  } else if (ev.type === 'user') {
+    for (const b of blocksOf(ev)) {
+      if (b.type !== 'tool_result' || !b.tool_use_id || !tools.has(b.tool_use_id) || b.is_error) continue
+      const raw = resultText(b)
+      const chatId = /"chatId"\s*:\s*"([0-9a-f-]{36})"/i.exec(raw)?.[1]?.toLowerCase()
+      let who = tools.get(b.tool_use_id) || (chatId && chatBot.get(chatId)) || ''
+      if (chatId && who && botById(who)) chatBot.set(chatId, who)
+      const st = /"status"\s*:\s*"(working|needs_input|done|failed|stopped)"/.exec(raw)?.[1]
+      if (!st) continue
+      // In a group chat, the bot that is at it.
+      if (st === 'working') who = workingBot(raw) ?? who
+      if (!who) continue
+      const status: BotStatus = st === 'stopped' ? 'idle' : st as BotStatus
+      const words = (status === 'working' && progressOf(raw)) || STATUS_WORDS[status]
+      if (status === 'working') { agentWear('', who); agentHold('', words) }
+      else if (useAgentCursor.getState().pointers['']?.as) agentRest('', words)
     }
   } else if (ev.type === 'result' && ev.is_error) {
     add(boxId, 'error', typeof ev.result === 'string' && ev.result ? ev.result : 'Claude stopped before finishing.')
@@ -243,11 +291,14 @@ export async function sendChat(boxId: string, text: string, shown?: string): Pro
   const stopper = new AbortController()
   stoppers.set(boxId, stopper)
   try {
-    await runClaude({ text: t, session: box.session }, stopper.signal, ev => take(boxId, ev))
+    const tools = new Map<string, string>()
+    await runClaude({ text: t, session: box.session }, stopper.signal, ev => take(boxId, ev, tools))
   } catch (e) {
     if ((e as { name?: string } | null)?.name === 'AbortError') add(boxId, 'did', 'Stopped')
     else add(boxId, 'error', e instanceof Error ? e.message : String(e))
   } finally {
+    // A pointer kept up for a bot's work is let go with the run.
+    if (useAgentCursor.getState().pointers['']?.held) agentRest('')
     stoppers.delete(boxId)
     setBusy(boxId, false)
   }

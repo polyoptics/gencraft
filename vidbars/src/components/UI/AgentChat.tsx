@@ -62,7 +62,7 @@ const STATUS: Record<BotStatus, { color: string; words: string }> = {
 
 /** A bot's small face, drawn from its look: its colour, a body shape picked
  *  by its seed, and eyes after the kind it has. */
-const BotFace: React.FC<{ bot: KreaBot }> = ({ bot }) => {
+export const BotFace: React.FC<{ bot: KreaBot }> = ({ bot }) => {
   const seed = bot.look.seed ?? 0
   const r = [5, 7, 9, 4][seed % 4]
   const dark = (() => { const n = parseInt(bot.color.slice(1), 16); return (0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) > 150 })()
