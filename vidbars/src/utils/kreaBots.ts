@@ -21,6 +21,8 @@ export interface KreaBot {
   color: string
   look: { texture?: string; eyes?: string; power?: string; seed?: number; design?: string }
   ownerName: string
+  /** Its owner's id at Krea. Not there on a list kept from before it was read. */
+  ownerId?: string
   /** The artist's own bot; the others are shared with the workspace. */
   isOwner: boolean
 }
@@ -35,6 +37,17 @@ export interface KreaGroup {
   /** The chat's id at Krea. */
   id: string
   name: string
+}
+
+/** A person in a group chat at Krea, other than the artist: spoken to in
+ *  that chat, by name (Brian 2026-12-04: "let's add Grant in there. If I
+ *  could talk to Grant through my app, that would be interesting"). */
+export interface KreaPerson {
+  /** Their id at Krea. */
+  id: string
+  name: string
+  /** The group chat they are in. */
+  groupId: string
 }
 
 /** How active a bot has been at Krea, as read from the chats VidBars knows of. */
@@ -79,6 +92,13 @@ interface KreaBotsState {
    *  bots in one group and everybody else in another"). When there is one
    *  it decides the order, ahead of the counting above. Kept. */
   rank: BotRank | null
+  /** The bots in each group chat listed, by chat id, as Krea gave them the
+   *  last time the chat was read. Kept. They are the main list (Brian
+   *  2026-12-04: "I removed a bunch of bots. We can keep them in the rarely
+   *  used ... let's make sure that we're synced up on the main group"). */
+  members: Record<string, string[]>
+  /** The other people in those group chats. Kept. */
+  people: KreaPerson[]
   /** How far each chat has been read, by chat id: its newest message counted. Kept. */
   seen: Record<string, number>
   /** The bots' own chats at Krea opened from here, by chat id. Kept. */
@@ -113,6 +133,7 @@ function botOf(v: unknown): KreaBot | null {
     color: /^#[0-9a-f]{6}$/i.test(str(b.color)) ? str(b.color) : '#8f8a84',
     look: { texture: str(look.texture), eyes: str(look.eyes), power: str(look.power), seed: typeof look.seed === 'number' ? look.seed : 0, design: str(look.design) },
     ownerName: str((b.owner as { name?: unknown } | undefined)?.name),
+    ownerId: str((b.owner as { id?: unknown } | undefined)?.id) || undefined,
     isOwner: b.isOwner === true,
   }
 }
@@ -133,9 +154,16 @@ function kept(): KreaBot[] {
 
 /** A group chat's colour, on its pointer and its window: several bots, so no one bot's. */
 export const GROUP_COLOR = '#7c8cf8'
+/** A person's colour, on their window and the pointer that speaks to them. */
+export const PERSON_COLOR = '#4fb0c6'
 
 const MORE_KEY = 'vidbars.kreaBots.more'
-type Kept = { groups: KreaGroup[]; use: Record<string, BotUse>; rank: BotRank | null; seen: Record<string, number>; chats: string[]; rareOpen: boolean }
+const ID = /^[0-9a-f-]{8,64}$/i
+function peopleOf(v: unknown): KreaPerson[] {
+  return Array.isArray(v) ? v.filter((p: KreaPerson) => p && typeof p.id === 'string' && ID.test(p.id) && typeof p.name === 'string' && !!p.name && typeof p.groupId === 'string')
+    .map((p: KreaPerson) => ({ id: p.id.toLowerCase(), name: p.name.slice(0, 60), groupId: p.groupId })) : []
+}
+type Kept = { groups: KreaGroup[]; use: Record<string, BotUse>; rank: BotRank | null; members: Record<string, string[]>; people: KreaPerson[]; seen: Record<string, number>; chats: string[]; rareOpen: boolean }
 function keptMore(): Kept {
   try {
     const v = JSON.parse(localStorage.getItem(MORE_KEY) || 'null') ?? {}
@@ -144,18 +172,20 @@ function keptMore(): Kept {
       groups: Array.isArray(v.groups) ? v.groups.filter((g: KreaGroup) => g && typeof g.id === 'string' && typeof g.name === 'string') : [],
       use: v.act && typeof v.act === 'object' ? Object.fromEntries(Object.entries(v.act as Record<string, BotUse>).filter(([, u]) => u && typeof u.n === 'number' && typeof u.last === 'number')) : {},
       rank: rankOf(v.rank),
+      members: v.members && typeof v.members === 'object' ? Object.fromEntries(Object.entries(v.members as Record<string, string[]>).filter(([, m]) => Array.isArray(m)).map(([k, m]) => [k, m.filter(i => typeof i === 'string')])) : {},
+      people: peopleOf(v.people),
       seen: v.seen && typeof v.seen === 'object' ? Object.fromEntries(Object.entries(v.seen as Record<string, number>).filter(([, n]) => typeof n === 'number')) : {},
       chats: Array.isArray(v.chats) ? v.chats.filter((c: unknown) => typeof c === 'string') : [],
       rareOpen: v.rareOpen === true,
     }
-  } catch { return { groups: [], use: {}, rank: null, seen: {}, chats: [], rareOpen: false } }
+  } catch { return { groups: [], use: {}, rank: null, members: {}, people: [], seen: {}, chats: [], rareOpen: false } }
 }
 
 export const useKreaBots = create<KreaBotsState>(() => ({ bots: kept(), ...keptMore(), scanning: false, disconnected: false, loading: false, error: '', status: {}, activity: {} }))
 
 useKreaBots.subscribe((s, was) => {
-  if (s.groups === was.groups && s.use === was.use && s.rank === was.rank && s.seen === was.seen && s.chats === was.chats && s.rareOpen === was.rareOpen) return
-  try { localStorage.setItem(MORE_KEY, JSON.stringify({ groups: s.groups, act: s.use, rank: s.rank, seen: s.seen, chats: s.chats, rareOpen: s.rareOpen })) } catch { /* private window */ }
+  if (s.groups === was.groups && s.use === was.use && s.rank === was.rank && s.members === was.members && s.people === was.people && s.seen === was.seen && s.chats === was.chats && s.rareOpen === was.rareOpen) return
+  try { localStorage.setItem(MORE_KEY, JSON.stringify({ groups: s.groups, act: s.use, rank: s.rank, members: s.members, people: s.people, seen: s.seen, chats: s.chats, rareOpen: s.rareOpen })) } catch { /* private window */ }
 })
 
 // The ranking that comes with VidBars (public/krea-rank.json: the last one a
@@ -163,11 +193,30 @@ useKreaBots.subscribe((s, was) => {
 void fetch('/krea-rank.json').then(r => r.ok ? r.json() : null).then(v => {
   const rank = rankOf(v)
   const had = useKreaBots.getState().rank
-  if (rank && (!had || rank.at > had.at)) useKreaBots.setState({ rank })
+  if (!rank || (had && rank.at <= had.at)) return
+  // With it, the group chat it was read in: listed, with who is in it, so
+  // the main list is that chat's bots before Krea is next asked.
+  const g = (v as { group?: { id?: unknown; name?: unknown } }).group
+  const gid = typeof g?.id === 'string' && ID.test(g.id) ? g.id.toLowerCase() : ''
+  const ids = (v as { members?: unknown }).members
+  const members = gid && Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string') : []
+  const people = gid ? peopleOf(((v as { people?: unknown[] }).people ?? []).map(p => ({ ...(p as object), groupId: gid }))) : []
+  useKreaBots.setState(s => ({
+    rank,
+    groups: gid && !s.groups.some(x => x.id === gid) ? [...s.groups, { id: gid, name: typeof g?.name === 'string' && g.name ? g.name.slice(0, 60) : 'Group chat' }] : s.groups,
+    members: members.length ? { ...s.members, [gid]: members } : s.members,
+    people: people.length ? [...s.people.filter(p => p.groupId !== gid), ...people] : s.people,
+  }))
 }).catch(() => { /* none: the counting decides */ })
 
 export const botById = (id: string): KreaBot | undefined => useKreaBots.getState().bots.find(b => b.id === id)
 export const groupById = (id: string): KreaGroup | undefined => useKreaBots.getState().groups.find(g => g.id === id)
+export const personById = (id: string): KreaPerson | undefined => useKreaBots.getState().people.find(p => p.id === id)
+/** The bots in the group chats listed: the main list. Null: no chat has been read for who is in it. */
+export function mainBots(groups: KreaGroup[], members: Record<string, string[]>): string[] | null {
+  const ids = groups.flatMap(g => members[g.id] ?? [])
+  return ids.length ? [...new Set(ids)] : null
+}
 
 // ── Order by activity at Krea ───────────────────────────────────────────
 
@@ -185,7 +234,16 @@ const score = (u: BotUse | undefined, now: number): number => !u ? 0 : u.n * (no
 /** The bots in the order they are listed: most active at Krea first (the
  *  artist's own ahead where it is even), and apart from them the rarely
  *  used ones. With nothing read from Krea yet, nobody is put away. */
-export function botsByUse(bots: KreaBot[], use: Record<string, BotUse>, rank: BotRank | null = null, now = Date.now()): { main: KreaBot[]; rare: KreaBot[] } {
+export function botsByUse(bots: KreaBot[], use: Record<string, BotUse>, rank: BotRank | null = null, inGroup: string[] | null = null, now = Date.now()): { main: KreaBot[]; rare: KreaBot[] } {
+  // The bots in the artist's group chat are the main list, as they are at
+  // Krea: one taken out of the chat there goes with the rarely used. The
+  // order within each is the ranking's, then by activity.
+  if (inGroup) {
+    const place = (b: KreaBot) => { const i = rank ? rank.names.indexOf(b.name) : -1; return i < 0 ? Infinity : i }
+    const sorted = bots.map((b, i) => ({ b, i, at: place(b), sc: score(use[b.id], now) }))
+      .sort((x, y) => (x.at === y.at ? 0 : x.at - y.at) || y.sc - x.sc || x.i - y.i).map(x => x.b)
+    return { main: sorted.filter(b => inGroup.includes(b.id)), rare: sorted.filter(b => !inGroup.includes(b.id)) }
+  }
   // A ranking a bot gave decides: its top few stay, everybody else is put
   // away in its order (bots it did not name last). The artist's own stay.
   if (rank) {
@@ -212,6 +270,7 @@ export function noteChat(chatId: string): void {
 
 type ChatPage = {
   title?: unknown; kind?: unknown; leadBotId?: unknown; bots?: { id?: unknown; name?: unknown }[]
+  people?: { id?: unknown; name?: unknown }[]
   messages?: { id?: unknown; createdAt?: unknown; author?: { kind?: unknown; id?: unknown } }[]
 }
 
@@ -240,6 +299,10 @@ export async function scanActivity(): Promise<void> {
   const fresh: Record<string, BotUse> = {}
   const top: Record<string, number> = {}
   const counted = new Set<string>()
+  // Who is in each group chat, as its newest page says.
+  const inChat: Record<string, { bots: { id: string; name: string }[]; people: KreaPerson[] }> = {}
+  // The artist: the owner of their own bots. Not known: the people are left as they were.
+  const me = new Set(st.bots.filter(b => b.isOwner && b.ownerId).map(b => b.ownerId))
   const plan = ids.map(id => `- chatId ${id}: ${st.seen[id] ? `stop as soon as a result holds a message with id ${st.seen[id]} or lower` : `at most ${FIRST_PAGES} calls`}`).join('\n')
   try {
     await runClaude({
@@ -252,7 +315,13 @@ export async function scanActivity(): Promise<void> {
           const chatId = asked.get(b.tool_use_id)!
           let page: ChatPage
           try { page = JSON.parse(resultText(b)) } catch { continue /* cut short: not counted */ }
-          if (page.kind === 'group' && groupById(chatId)) { const name = groupName(page); if (name) renameGroup(chatId, name) }
+          if (page.kind === 'group' && groupById(chatId)) {
+            const name = groupName(page); if (name) renameGroup(chatId, name)
+            if (!inChat[chatId] && Array.isArray(page.bots)) inChat[chatId] = {
+              bots: page.bots.filter((x): x is { id: string; name: string } => typeof x?.id === 'string' && typeof x.name === 'string'),
+              people: peopleOf((Array.isArray(page.people) ? page.people : []).filter(p => !me.has(p?.id as string)).map(p => ({ ...p, groupId: chatId }))),
+            }
+          }
           for (const m of Array.isArray(page.messages) ? page.messages : []) {
             if (typeof m.id !== 'number' || m.id <= (st.seen[chatId] ?? 0) || counted.has(`${chatId}:${m.id}`)) continue
             counted.add(`${chatId}:${m.id}`)
@@ -269,9 +338,20 @@ export async function scanActivity(): Promise<void> {
   useKreaBots.setState(s => {
     const use = { ...s.use }
     for (const [id, f] of Object.entries(fresh)) use[id] = { n: (use[id]?.n ?? 0) + f.n, last: Math.max(use[id]?.last ?? 0, f.last) }
-    return { scanning: false, use, seen: { ...s.seen, ...top } }
+    const members = { ...s.members }
+    let people = s.people
+    for (const [id, c] of Object.entries(inChat)) {
+      members[id] = c.bots.map(b => b.id)
+      if (me.size) people = [...people.filter(p => p.groupId !== id), ...c.people]
+    }
+    return { scanning: false, use, seen: { ...s.seen, ...top }, members, people }
   })
+  // A bot in a chat that the list does not have, or has under another name: the list is old. Asked once.
+  const now = useKreaBots.getState().bots
+  const news = Object.values(inChat).flatMap(c => c.bots).filter(b => now.find(x => x.id === b.id)?.name !== b.name && !relisted.has(b.id + b.name))
+  if (news.length) { for (const b of news) relisted.add(b.id + b.name); void loadBots() }
 }
+const relisted = new Set<string>()
 
 // ── Group chats ─────────────────────────────────────────────────────────
 
@@ -300,7 +380,7 @@ export function renameGroup(id: string, name: string): void {
 
 /** Take a group chat off the list. The chat itself stays at Krea, and what was read of its activity is kept. */
 export function removeGroup(id: string): void {
-  useKreaBots.setState(s => ({ groups: s.groups.filter(g => g.id !== id) }))
+  useKreaBots.setState(s => ({ groups: s.groups.filter(g => g.id !== id), people: s.people.filter(p => p.groupId !== id) }))
 }
 
 /** Each run of Claude says which connectors it started with: whether Krea's was among them. */
@@ -383,6 +463,22 @@ export function groupBrief(group: KreaGroup): string {
     '3. Wait with wait_for_bot (the cursor, timeoutSeconds 50), again and again while any bot in the chat is still working.',
     '4. When they are done, bring every picture, movie, sound or 3D model they made onto the canvas as cards: deal_deck with the media and from: the card(s) it was made from, then bring_home, so the results sit in the deck behind their source card. With no source card, deal them where the pointer is. Krea\'s links to what was made stop working after about five minutes: bring them in at once, and fetch a link afresh (Krea read_files) if it has gone stale.',
     '5. Give every bot\'s words back exactly as it wrote them, in the order they came, each message starting with that bot\'s name in bold and a colon (**Name:**), with any question asked: no summary, nothing added, not in your own voice. One short line of your own only to say where results were put, or that something went wrong. Your pointer in VidBars is this chat\'s here: start "doing" with the name of the bot at work.]',
+    '',
+    'The artist says:',
+    '',
+  ].join('\n')
+}
+
+/** What Claude is told when the artist speaks to a person in a Krea group
+ *  chat: the words are posted in that chat, to them by name. */
+export function personBrief(person: KreaPerson, group: KreaGroup | undefined): string {
+  return [
+    `[VidBars: the artist is talking to ${person.name}, a person (not a bot) in their Krea group chat${group ? ` "${group.name}"` : ''}, in a panel of ${person.name}'s own. You are the go-between, not the one spoken to. chatId ${person.groupId}.`,
+    `1. Post the artist's words below in that chat as they are, with the Krea connector's send_to_bot and chatId ${person.groupId}, starting the message with @${person.name} unless it already names them. Nothing else is added.`,
+    '2. When the artist means cards ("this card", "these": usually the selected cards), read them and send what matters: words in the message, and each picture as an attachment (VidBars get_card_media, then Krea get_upload_url, then VidBars send_file, and attach the file it gives).',
+    `3. Wait once with wait_for_bot (the cursor, timeoutSeconds 50): the chat's bots may answer too. Then read the chat's newest messages with get_bot_chat (limit 30). ${person.name} is a person and answers in their own time: do not wait for them beyond that.`,
+    `4. Give back every message in the chat that is newer than what you last gave back in this conversation and was not written by the artist: exactly as written, in the order they came, each starting with its writer's name in bold and a colon (**Name:**). No summary, nothing added, not in your own voice. If ${person.name} has not written since, say so in one short line: "No answer from ${person.name} yet."`,
+    `5. If a bot made pictures, movies, sound or 3D models in answer, bring them onto the canvas as cards with deal_deck (from: the card(s) they were made from) and bring_home. Your pointer in VidBars is ${person.name}'s here.]`,
     '',
     'The artist says:',
     '',

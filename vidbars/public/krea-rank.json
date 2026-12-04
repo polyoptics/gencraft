@@ -1,6 +1,18 @@
 {
   "by": "Biscuit",
-  "at": "2026-12-03T20:49:35Z",
+  "at": "2026-12-04T12:00:00Z",
   "top": 6,
-  "names": ["Pirouette", "Biscuit", "Clapper", "Wobble", "Thrum", "Toffee 115", "Thumby", "Thumby (adi)", "Deck", "Drift 2", "Flux (shared)", "Forma", "Glitch", "Gnocchi", "Helm", "Kinet", "Ledger", "Marzipan 121", "Meta Optimizer", "Pebble", "Puddle", "Quince", "Rig", "Sergeant Sprinkle", "Sketch", "Slate", "slopbot", "Spot", "Tooni"]
+  "names": ["Pirouette", "Biscuit", "Clapper", "Wobble", "Thrum", "Ink", "Thumby", "Montage", "Thumby (adi)", "Deck", "Drift 2", "Flux (shared)", "Forma", "Glitch", "Gnocchi", "Helm", "Kinet", "Ledger", "Marzipan 121", "Meta Optimizer", "Pebble", "Puddle", "Quince", "Rig", "Sergeant Sprinkle", "Sketch", "Slate", "slopbot", "Spot", "Tooni"],
+  "group": { "id": "8f61702c-28ac-4739-be8a-5411af826ea9", "name": "Biscuit + 7" },
+  "members": [
+    "ac05aa59-01a2-4c70-a934-5b38d4995df1",
+    "79c36984-04d6-45d4-9735-071a30929f0b",
+    "98357ad5-85ae-4b72-bfc9-7b8389eb6ad6",
+    "11ba8cbd-5e31-4da8-8788-f7d8d7ef3a58",
+    "d9dc1b13-6a5d-4b17-8037-eeeaa5509fe1",
+    "5c24029f-fb2d-4038-a5ba-5002d6457162",
+    "ec1d3668-7f3a-4380-a01a-ac0f96d85ba9",
+    "bd072630-27a6-48a8-a53d-80cda5e1a0df"
+  ],
+  "people": [{ "id": "2c8c76f4-8660-4bc7-9c74-dee2d481a311", "name": "grant" }]
 }

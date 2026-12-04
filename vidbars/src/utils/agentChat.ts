@@ -26,7 +26,7 @@
 import { create } from 'zustand'
 import { blocksOf, resultText, runClaude, type RunEvent } from './agentRun'
 import { agentHold, agentRest, agentSpotOfCard, useAgentCursor } from './agentCursor'
-import { botBrief, botById, groupBrief, groupById, isKreaTool, noteChat, noteConnector, setBotStatus, useKreaBots, type BotStatus } from './kreaBots'
+import { botBrief, botById, groupBrief, groupById, personBrief, personById, isKreaTool, noteChat, noteConnector, setBotStatus, useKreaBots, type BotStatus } from './kreaBots'
 import { useBoardsStore } from '../store/boardsStore'
 import { useCanvasStore } from '../store/canvasStore'
 
@@ -271,7 +271,8 @@ export function stopChat(boxId: string, botId?: string): void {
   const key = talkKey(boxId, botId)
   const was = stoppers.get(key)
   was?.abort()
-  if (!botId || !was) return
+  // A person's chat has other bots' work in it: only the go-between is stopped.
+  if (!botId || !was || personById(botId)) return
   const chatId = groupById(botId)?.id ?? useAgentChat.getState().boxes.find(b => b.id === boxId)?.talks?.[botId]?.chatId
   // The go-between is stopped; the bot itself is told too, quietly.
   if (chatId) void runClaude({ text: `VidBars: the artist pressed Stop on their Krea bot. Call the Krea connector's stop_bot once with chatId ${chatId}, then answer with the one word: stopped. Do nothing else.` }, undefined, () => {}).catch(() => {})
@@ -331,7 +332,7 @@ function takeBot(boxId: string, botId: string, ev: RunEvent, tools: Map<string, 
       else if (b.type === 'tool_use' && b.name) {
         const bots = ['send_to_bot', 'wait_for_bot', 'get_bot_chat', 'stop_bot'].find(t => isKreaTool(b.name, t))
         if (bots && b.id) tools.set(b.id, bots)
-        if (bots === 'send_to_bot') add(boxId, 'did', `Sent to ${botById(botId)?.name ?? groupById(botId)?.name ?? 'the bot'}`, botId)
+        if (bots === 'send_to_bot') add(boxId, 'did', `Sent to ${botById(botId)?.name ?? groupById(botId)?.name ?? personById(botId)?.name ?? 'the bot'}`, botId)
         // Work on the canvas for the bot shows by its own words, as Claude's does.
         const doing = typeof b.input?.doing === 'string' ? b.input.doing.trim() : ''
         if (doing) add(boxId, 'did', doing, botId)
@@ -343,7 +344,7 @@ function takeBot(boxId: string, botId: string, ev: RunEvent, tools: Map<string, 
       // Read loosely: how Krea words these may change, the few things needed here should not.
       const raw = resultText(b)
       const chatId = /"chatId"\s*:\s*"([0-9a-f-]{36})"/i.exec(raw)?.[1]
-      if (chatId && !groupById(botId)) { patchTalk(boxId, botId, t => t.chatId === chatId ? t : { ...t, chatId }); noteChat(chatId) }
+      if (chatId && !groupById(botId) && !personById(botId)) { patchTalk(boxId, botId, t => t.chatId === chatId ? t : { ...t, chatId }); noteChat(chatId) }
       const st = /"status"\s*:\s*"(working|needs_input|done|failed|stopped)"/.exec(raw)?.[1]
       if (!st) continue
       const status: BotStatus = st === 'stopped' ? 'idle' : st as BotStatus
@@ -368,9 +369,9 @@ export async function sendToBot(boxId: string, botId: string, text: string): Pro
   const t = text.trim()
   const st = useAgentChat.getState()
   const box = st.boxes.find(b => b.id === boxId)
-  const bot = botById(botId), group = groupById(botId)
+  const bot = botById(botId), group = groupById(botId), person = personById(botId)
   const key = talkKey(boxId, botId)
-  if (!t || !box || !(bot || group) || st.busy[key]) return
+  if (!t || !box || !(bot || group || person) || st.busy[key]) return
   const talk = box.talks?.[botId] ?? NO_TALK
   add(boxId, 'me', t, botId)
   setBusy(key, true)
@@ -380,7 +381,7 @@ export async function sendToBot(boxId: string, botId: string, text: string): Pro
   stoppers.set(key, stopper)
   const tools = new Map<string, string>()
   try {
-    await runClaude({ text: (bot ? botBrief(bot, talk.chatId) : groupBrief(group!)) + t, session: talk.session, agent: botId }, stopper.signal, ev => takeBot(boxId, botId, ev, tools))
+    await runClaude({ text: (bot ? botBrief(bot, talk.chatId) : group ? groupBrief(group) : personBrief(person!, groupById(person!.groupId))) + t, session: talk.session, agent: botId }, stopper.signal, ev => takeBot(boxId, botId, ev, tools))
     // Claude stopped waiting while the bot was still at it: it is not working here any more.
     if (useKreaBots.getState().status[botId] === 'working') setBotStatus(botId, 'idle', '')
   } catch (e) {
