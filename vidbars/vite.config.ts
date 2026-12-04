@@ -867,8 +867,24 @@ function agentChatApi(): Plugin {
   /** The Claude Code command: VIDBARS_CLAUDE when set, else the usual install
    *  spots (it is often installed but not on PATH), else plain `claude`. */
   const claudeCmd = (): string => {
-    if (process.env.VIDBARS_CLAUDE) return process.env.VIDBARS_CLAUDE
+    const named = process.env.VIDBARS_CLAUDE
     const home = os.homedir()
+    const isFile = (f: string) => { try { return fs.statSync(f).isFile() } catch { return false } }
+    // A bare command name is trusted; a path must still be there. The Claude
+    // desktop app replaces its own copy of Claude Code when it updates
+    // (claude-code\<version>\<hash>\claude.exe), which leaves a path taken
+    // when VidBars started pointing at nothing.
+    if (named && (!/[\\/]/.test(named) || isFile(named.replace(/"/g, '')))) return named
+    if (process.platform === 'win32') {
+      // The copy that comes with the Claude desktop app, newest first.
+      const root = path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Claude-Data')
+      const dirs = (d: string) => { try { return fs.readdirSync(d).map(n => path.join(d, n)) } catch { return [] as string[] } }
+      const found = dirs(root).flatMap(p => dirs(path.join(p, 'claude-code'))).flatMap(dirs)
+        .map(d => path.join(d, 'claude.exe')).filter(isFile)
+        .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)
+      if (named && found[0]) return q(found[0])
+      if (found[0] && !isFile(path.join(home, '.local', 'bin', 'claude.exe'))) return q(found[0])
+    }
     const spots: string[] = process.platform === 'win32'
       ? [
         path.join(home, '.local', 'bin', 'claude.exe'),
