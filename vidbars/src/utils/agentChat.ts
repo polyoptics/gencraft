@@ -231,6 +231,78 @@ function workingBot(raw: string): string | undefined {
 
 /** Which bot each Krea chat opened by Claude is with, by chat id. */
 const chatBot = new Map<string, string>()
+/** Which Krea bots tool each call in Claude's own runs was, by call id. */
+const kinds = new Map<string, string>()
+
+// ── The pointer follows the bots' turns ─────────────────────────────────
+// Brian 2026-12-04: "I want to test and look at the way the Claude prompt
+// changes with the agents. The more change, the better ... If Biscuit's
+// talking with Pirot or somebody else ... if we have access to any
+// information, let's use it." What the Krea tools hand back already holds
+// each new message with who wrote it, and a line for each hand-off
+// ("Biscuit is working with Wobble: ..."): the pointer plays through them,
+// wearing each bot in turn with a few of its words. Nothing more is asked
+// of Krea for it.
+
+/** One turn the pointer shows: whose colours, and the words in its bubble. */
+type Turn = { who?: string; text: string }
+/** How long each turn shows. */
+const TURN_MS = 1700
+/** The most turns played from one answer of Krea's: the newest ones. */
+const TURNS = 6
+/** The newest message already played, by chat id. */
+const played = new Map<string, number>()
+
+const brief = (t: string, n = 72): string => { const x = t.replace(/\s+/g, ' ').trim(); return x.length > n ? x.slice(0, n - 1) + '…' : x }
+const botNamed = (name: string) => useKreaBots.getState().bots.find(b => b.name.toLowerCase() === name.trim().toLowerCase())
+
+/** The bots' turns in what a Krea bots tool handed back that have not been
+ *  played yet. `fresh`: every message in it is new (wait_for_bot); else a
+ *  chat seen for the first time is only marked, its history not replayed. */
+function turnsOf(raw: string, fresh: boolean): Turn[] {
+  let page: { chatId?: unknown; messageId?: unknown; messages?: { id?: unknown; author?: { kind?: unknown; id?: unknown; name?: unknown }; text?: unknown; attachments?: unknown }[] }
+  try { page = JSON.parse(raw) } catch { return [] }
+  const chatId = typeof page.chatId === 'string' ? page.chatId.toLowerCase() : ''
+  // What the artist's side just sent is where the playing starts from.
+  if (chatId && typeof page.messageId === 'number') played.set(chatId, Math.max(played.get(chatId) ?? 0, page.messageId))
+  const list = Array.isArray(page.messages) ? page.messages : []
+  if (!list.length) return []
+  const top = Math.max(0, ...list.map(m => typeof m.id === 'number' ? m.id : 0))
+  const from = played.get(chatId)
+  if (chatId && top) played.set(chatId, Math.max(from ?? 0, top))
+  if (from === undefined && !fresh) return []
+  const turns: Turn[] = []
+  for (const m of list) {
+    if (typeof m.id === 'number' && from !== undefined && m.id <= from) continue
+    const text = typeof m.text === 'string' ? m.text : ''
+    if (m.author?.kind === 'bot') {
+      const bot = (typeof m.author.id === 'string' && botById(m.author.id)) || (typeof m.author.name === 'string' && botNamed(m.author.name)) || undefined
+      const n = Array.isArray(m.attachments) ? m.attachments.length : 0
+      if (bot) turns.push({ who: bot.id, text: brief(text) || (n ? `sent ${n} file${n > 1 ? 's' : ''}` : 'answered') })
+    } else if (m.author?.kind === 'system') {
+      // A hand-off: "Biscuit is working with Wobble: what was asked".
+      const h = /^(.{1,60}?) is working with (.{1,60}?):\s*(.*)$/s.exec(text)
+      const to = h && botNamed(h[2])
+      if (h && to) turns.push({ who: to.id, text: brief(`from ${h[1]}: ${h[3]}`) })
+    }
+  }
+  return turns.slice(-TURNS)
+}
+
+/** Each pointer's turns are played one after another, in the order they came. */
+const playing = new Map<string, Promise<void>>()
+/** Play `turns` on pointer `key`, then `then` (where it is left). */
+function playTurns(key: string, turns: Turn[], then?: () => void): void {
+  const run = async () => {
+    for (const t of turns) {
+      agentWear(key, t.who === key ? undefined : t.who)
+      agentHold(key, t.text)
+      await new Promise(r => setTimeout(r, document.hidden ? 0 : TURN_MS))
+    }
+    then?.()
+  }
+  playing.set(key, (playing.get(key) ?? Promise.resolve()).then(run).catch(() => {}))
+}
 
 /** One event of Claude's own run. `tools`: the Krea bots tools it has
  *  called in this run, by call id, with the bot or chat each was for. */
@@ -243,12 +315,14 @@ function take(boxId: string, ev: RunEvent, tools: Map<string, string>): void {
       else if (b.type === 'tool_use' && b.name) {
         const d = didText(b.name, b.input); if (d) add(boxId, 'did', d)
         // Work handed to a Krea bot: Claude's pointer wears that bot's colours while it works.
-        if (b.id && ['send_to_bot', 'wait_for_bot'].some(t => isKreaTool(b.name, t))) {
+        const kind = ['send_to_bot', 'wait_for_bot', 'get_bot_chat'].find(t => isKreaTool(b.name, t))
+        if (b.id && kind) {
           const botId = typeof b.input?.botId === 'string' ? b.input.botId.toLowerCase() : ''
           const chatId = typeof b.input?.chatId === 'string' ? b.input.chatId.toLowerCase() : ''
           const who = (botId && botById(botId) ? botId : '') || chatBot.get(chatId) || (groupById(chatId) ? chatId : '')
           tools.set(b.id, who)
-          if (who && isKreaTool(b.name, 'send_to_bot')) { agentWear('', who); agentHold('', 'starting', startSpot()) }
+          kinds.set(b.id, kind)
+          if (who && kind === 'send_to_bot') playTurns('', [], () => { agentWear('', who); agentHold('', 'starting', startSpot()) })
         }
       }
     }
@@ -259,15 +333,18 @@ function take(boxId: string, ev: RunEvent, tools: Map<string, string>): void {
       const chatId = /"chatId"\s*:\s*"([0-9a-f-]{36})"/i.exec(raw)?.[1]?.toLowerCase()
       let who = tools.get(b.tool_use_id) || (chatId && chatBot.get(chatId)) || ''
       if (chatId && who && botById(who)) chatBot.set(chatId, who)
-      const st = /"status"\s*:\s*"(working|needs_input|done|failed|stopped)"/.exec(raw)?.[1]
-      if (!st) continue
-      // In a group chat, the bot that is at it.
-      if (st === 'working') who = workingBot(raw) ?? who
-      if (!who) continue
-      const status: BotStatus = st === 'stopped' ? 'idle' : st as BotStatus
-      const words = (status === 'working' && progressOf(raw)) || STATUS_WORDS[status]
-      if (status === 'working') { agentWear('', who); agentHold('', words) }
-      else if (useAgentCursor.getState().pointers['']?.as) agentRest('', words)
+      // Each bot's turn since the last look, one after another; then where things stand.
+      const turns = turnsOf(raw, kinds.get(b.tool_use_id) === 'wait_for_bot')
+      const st = kinds.get(b.tool_use_id) === 'get_bot_chat' ? undefined : /"status"\s*:\s*"(working|needs_input|done|failed|stopped)"/.exec(raw)?.[1]
+      // In a group chat, the bot that is at it: the one Krea names, else whoever had the last turn.
+      if (st === 'working') who = workingBot(raw) ?? turns[turns.length - 1]?.who ?? who
+      const status: BotStatus | undefined = !st ? undefined : st === 'stopped' ? 'idle' : st as BotStatus
+      const words = status && ((status === 'working' && progressOf(raw)) || STATUS_WORDS[status])
+      playTurns('', turns, () => {
+        if (!status || !who) { if (turns.length && !status) agentRest('') }
+        else if (status === 'working') { agentWear('', who); agentHold('', words!) }
+        else if (useAgentCursor.getState().pointers['']?.as) agentRest('', words)
+      })
     }
   } else if (ev.type === 'result' && ev.is_error) {
     add(boxId, 'error', typeof ev.result === 'string' && ev.result ? ev.result : 'Claude stopped before finishing.')
@@ -298,7 +375,7 @@ export async function sendChat(boxId: string, text: string, shown?: string): Pro
     else add(boxId, 'error', e instanceof Error ? e.message : String(e))
   } finally {
     // A pointer kept up for a bot's work is let go with the run.
-    if (useAgentCursor.getState().pointers['']?.held) agentRest('')
+    playTurns('', [], () => { if (useAgentCursor.getState().pointers['']?.held) agentRest('') })
     stoppers.delete(boxId)
     setBusy(boxId, false)
   }
@@ -401,8 +478,13 @@ function takeBot(boxId: string, botId: string, ev: RunEvent, tools: Map<string, 
       const status: BotStatus = st === 'stopped' ? 'idle' : st as BotStatus
       const words = (status === 'working' && progressOf(raw)) || STATUS_WORDS[status]
       setBotStatus(botId, status, words)
-      if (status === 'working') agentHold(botId, words)
-      else agentRest(botId, words)
+      // In a group chat's window, the pointer wears each bot in its turn.
+      const turns = tools.get(b.tool_use_id) === 'wait_for_bot' ? turnsOf(raw, true) : (turnsOf(raw, false), [])
+      const at = status === 'working' ? workingBot(raw) ?? turns[turns.length - 1]?.who : undefined
+      playTurns(botId, turns, () => {
+        if (status === 'working') { if (at) agentWear(botId, at === botId ? undefined : at); agentHold(botId, words) }
+        else agentRest(botId, words)
+      })
     }
   } else if (ev.type === 'result' && ev.is_error) {
     add(boxId, 'error', typeof ev.result === 'string' && ev.result ? ev.result : 'Claude stopped before finishing.', botId)
@@ -441,6 +523,6 @@ export async function sendToBot(boxId: string, botId: string, text: string): Pro
   } finally {
     stoppers.delete(key)
     setBusy(key, false)
-    agentRest(botId, useKreaBots.getState().activity[botId] || undefined)
+    playTurns(botId, [], () => agentRest(botId, useKreaBots.getState().activity[botId] || undefined))
   }
 }
