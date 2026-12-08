@@ -105,8 +105,10 @@ export const projectFileOf = (name: string) => `${(name || 'snapshot').replace(/
 /** The saved projects there are, by file: a name already used is refused,
  *  never written over. */
 export async function savedProjectFiles(): Promise<Set<string>> {
-  const list = await fetch('/api/snapshots/list').then(r => r.json()) as { file: string }[]
-  return new Set(list.map(s => s.file.toLowerCase()))
+  // The library's list: it reads no saved file to make it (the Templates
+  // one opens every file whole, and saves run to 180 MB).
+  const list = await fetch('/api/library/list').then(r => r.json()) as { file: string; dir?: string }[]
+  return new Set(list.filter(s => !s.dir && !s.file.includes('/')).map(s => s.file.toLowerCase()))
 }
 
 /** The project document for `plan`: the save's own shape (TemplateMenu
@@ -162,6 +164,22 @@ export async function exportToNewProject(plan: ExportPlan, name: string): Promis
     const out = await res.json().catch(() => ({})) as { file?: string }
     if (!res.ok || !out.file) return { error: 'Could not save it' }
     // The Card Browser's SAVED list shows it at once.
+    void useLibraryStore.getState().load()
+    return { file: out.file }
+  } catch {
+    return { error: 'Could not save it' }
+  }
+}
+
+/** Save `plan` over the saved project named `name` (Save back, from a frame:
+ *  utils/pieceFrames). The canvas is not changed. */
+export async function exportOverProject(plan: ExportPlan, name: string): Promise<{ file: string } | { error: string }> {
+  try {
+    const res = await fetch('/api/snapshots/save', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(exportDocument(plan, name)),
+    })
+    const out = await res.json().catch(() => ({})) as { file?: string }
+    if (!res.ok || !out.file) return { error: 'Could not save it' }
     void useLibraryStore.getState().load()
     return { file: out.file }
   } catch {

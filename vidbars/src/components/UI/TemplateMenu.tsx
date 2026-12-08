@@ -9,12 +9,16 @@ import { TEMPLATES } from '../../data/templates'
 import type { TemplateData } from '../../data/templates'
 import { SCAFFOLDS, instantiateScaffold } from '../../data/scaffolds'
 import type { ScaffoldData } from '../../data/scaffolds'
-import { insertProjectSnapshot } from '../../utils/projectInsert'
+import { prepareSnapshot } from '../../utils/projectInsert'
+import { startPlacingProject } from '../../utils/placeTool'
+import { projectFileOf, savedProjectFiles } from '../../utils/exportSelection'
+import { useLibraryStore } from '../../utils/library'
+import { ProjectBrowser, type ProjectFile } from './ProjectBrowser'
+import { addFrameRound } from '../../utils/pieceFrames'
 import { collectKeep, applyKeep, applyCanvasKeep } from '../../utils/cardKeep'
 import { getGroupHeight } from '../../utils/nleRows'
 import { keepDesignZone, zoomZonesSnapshot, applyZoomZonesSnapshot } from '../../store/zoomZonesStore'
 
-interface SnapshotMeta { id: string; name: string; savedAt: number; file: string }
 
 // Unified shape that lets the menu render scaffolds + presets the same way
 type TemplateEntry =
@@ -23,9 +27,6 @@ type TemplateEntry =
 
 export const TemplateMenu: React.FC = () => {
   const [open, setOpen] = useState(false)
-  const [savingProject, setSavingProject] = useState(false)
-  const [projectName, setProjectName] = useState('')
-  const projectInputRef = useRef<HTMLInputElement>(null)
   const ref = useRef<HTMLDivElement>(null)
   // The open menu hangs under the button but is drawn on the page itself
   // (see the portal below), so it is placed from where the button is.
@@ -41,7 +42,14 @@ export const TemplateMenu: React.FC = () => {
     window.addEventListener('resize', place)
     return () => window.removeEventListener('resize', place)
   }, [open])
-  const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([])
+  /** Bumped when a project is saved or deleted: the list reads again. */
+  const [rev, setRev] = useState(0)
+  const [winH, setWinH] = useState(() => window.innerHeight)
+  useEffect(() => {
+    const on = () => setWinH(window.innerHeight)
+    window.addEventListener('resize', on)
+    return () => window.removeEventListener('resize', on)
+  }, [])
   const [busyFile, setBusyFile] = useState<string | null>(null)
 
   // ── Confirmation dialog state ──
@@ -49,26 +57,13 @@ export const TemplateMenu: React.FC = () => {
   const [confirm, setConfirm] = useState<{
     message: string
     onYes: () => void
+    onNo?: () => void
   } | null>(null)
   const yesBtnRef = useRef<HTMLButtonElement>(null)
 
   const setPan = useCanvasStore(s => s.setPan)
   const setZoom = useCanvasStore(s => s.setZoom)
   const setBoardPos = useCanvasStore(s => s.setBoardPos)
-
-  useEffect(() => {
-    if (!open) { setSavingProject(false); setProjectName('') }
-  }, [open])
-
-  useEffect(() => {
-    if (savingProject) projectInputRef.current?.focus()
-  }, [savingProject])
-
-  // Fetch snapshot list when menu opens
-  useEffect(() => {
-    if (!open) return
-    fetch('/api/snapshots/list').then(r => r.json()).then(setSnapshots).catch(() => {})
-  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -88,6 +83,7 @@ export const TemplateMenu: React.FC = () => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
+        confirm.onNo?.()
         setConfirm(null)
       }
     }
@@ -96,8 +92,8 @@ export const TemplateMenu: React.FC = () => {
   }, [confirm])
 
   /** Wraps an action in the yes/no confirmation dialog. */
-  function ask(message: string, action: () => void) {
-    setConfirm({ message, onYes: action })
+  function ask(message: string, action: () => void, onNo?: () => void) {
+    setConfirm({ message, onYes: action, onNo })
   }
 
   // ── Snapshot helpers ─────────────────────────────────────────
@@ -131,6 +127,8 @@ export const TemplateMenu: React.FC = () => {
       boardOrder: bs.boardOrder,
       groups: bs.groups,
       freeNodes: fn.nodes,
+      // The frames round pieces of work (utils/pieceFrames).
+      frames: fn.frames,
       // How the zoom was split between Cards / Blocks / Boards.
       zoomZones: zoomZonesSnapshot(),
     }
@@ -188,6 +186,7 @@ export const TemplateMenu: React.FC = () => {
         useBoardsStore.getState().deleteBoard('primary')
       }
       if (t.freeNodes) useFreeNodeStore.setState({ nodes: t.freeNodes, selectedIds: [] })
+      useFreeNodeStore.setState({ frames: t.frames && typeof t.frames === 'object' ? t.frames : {} })
       applyKeep(t.keep)
       applyCanvasKeep(t.keep)
       // The project's own zoom zones when it saved them — then its zoom is
@@ -203,48 +202,61 @@ export const TemplateMenu: React.FC = () => {
     }
   }
 
-  async function insertProject(file: string) {
-    setBusyFile(file)
+  /** Pick a saved project up to set it down on the canvas: the outline of
+   *  all of it follows the mouse (utils/placeTool), and a click places it.
+   *  A copy, as it was saved: its decks, links and tools naming its own. */
+  async function placeProject(p: ProjectFile) {
+    setBusyFile(p.file)
     try {
-      const res = await fetch(`/api/snapshots/load/${file}`)
+      const res = await fetch(`/api/snapshots/load/${p.file}`)
       const t = await res.json()
       if (!t) return
-      insertProjectSnapshot(t, nextFreeY())
+      // Set down, it gets a frame tied to this project (utils/pieceFrames):
+      // what is in the frame can be saved back to it.
+      startPlacingProject(p.name, prepareSnapshot(t, { keepDecks: true }), (_placed, box) => {
+        addFrameRound({ x: box.left, y: box.top, w: box.w, h: box.h }, p.name, { file: p.file, name: p.name })
+      })
       setOpen(false)
     } finally {
       setBusyFile(null)
     }
   }
 
-  async function overwriteProject(meta: SnapshotMeta) {
+  /** The list reads again, and so does the Card Browser's SAVED. */
+  function saved() {
+    setRev(r => r + 1)
+    void useLibraryStore.getState().load()
+  }
+
+  async function writeProject(name: string): Promise<string | null> {
     // Save endpoint writes to `<safeName>.json`, so reusing the same name
     // overwrites the same file on disk.
-    const snapshot = { name: meta.name, id: meta.id, savedAt: Date.now(), ...getCurrentSnapshot() }
-    await fetch('/api/snapshots/save', {
+    const snapshot = { name, id: crypto.randomUUID(), savedAt: Date.now(), ...getCurrentSnapshot() }
+    const res = await fetch('/api/snapshots/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(snapshot),
     })
-    fetch('/api/snapshots/list').then(r => r.json()).then(setSnapshots).catch(() => {})
+    const out = await res.json().catch(() => ({})) as { file?: string }
+    saved()
+    return res.ok && out.file ? out.file : null
   }
 
   async function deleteProject(file: string) {
     await fetch(`/api/snapshots/delete/${file}`, { method: 'DELETE' })
-    setSnapshots(s => s.filter(sn => sn.file !== file))
+    saved()
   }
 
-  async function saveCurrentAsProject() {
-    const name = projectName.trim()
-    if (!name) return
-    const snapshot = { name, id: crypto.randomUUID(), savedAt: Date.now(), ...getCurrentSnapshot() }
-    await fetch('/api/snapshots/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(snapshot),
-    })
-    setSavingProject(false)
-    setProjectName('')
-    fetch('/api/snapshots/list').then(r => r.json()).then(setSnapshots).catch(() => {})
+  /** Save the canvas as a project named `name`. A name already saved is
+   *  asked about first, never written over unasked. */
+  async function saveNewProject(name: string): Promise<string | null> {
+    const taken = (await savedProjectFiles().catch(() => new Set<string>())).has(projectFileOf(name).toLowerCase())
+    if (!taken) return writeProject(name)
+    return new Promise(resolve => ask(
+      `A project named "${name}" is already saved. Save the canvas over it?`,
+      () => { void writeProject(name).then(resolve) },
+      () => resolve(null),
+    ))
   }
 
   // ── Template actions (load / insert) ───────────────────────────
@@ -257,7 +269,7 @@ export const TemplateMenu: React.FC = () => {
       // position and deck membership — so a card hidden on the canvas
       // still showed in the Card Browser.
       useBoardsStore.setState(freshCanvasBoards())
-      useFreeNodeStore.setState({ nodes: {}, selectedIds: [] })
+      useFreeNodeStore.setState({ nodes: {}, frames: {}, selectedIds: [] })
       ensureRolodexHome()   // pointer now dangles — re-mint at the seed position
       setBoardPos({ x: 0, y: 0 })
       useBoardsStore.getState().loadTemplate('primary', t.id)
@@ -285,7 +297,7 @@ export const TemplateMenu: React.FC = () => {
       if (!inst || inst.boards.length === 0) return
       const bs = useBoardsStore.getState()
       bs.boardOrder.slice().forEach(bid => useBoardsStore.getState().deleteBoard(bid))
-      useFreeNodeStore.setState({ nodes: {}, selectedIds: [] })
+      useFreeNodeStore.setState({ nodes: {}, frames: {}, selectedIds: [] })
       ensureRolodexHome()   // pointer now dangles — re-mint at the seed position
 
       const [first, ...rest] = inst.boards
@@ -429,103 +441,21 @@ export const TemplateMenu: React.FC = () => {
           // underneath the icon bar however high its own number is.
           position: 'fixed', top: at.top, right: at.right,
           background: '#1a1b2e', border: '1px solid rgba(255,255,255,0.10)',
-          borderRadius: 8, padding: '4px', minWidth: 220, zIndex: 1900,
+          borderRadius: 10, padding: '4px', width: 460, zIndex: 1900,
           boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
         }}>
 
-          {/* ── Projects (your saved canvases) ── */}
-          <div style={{ padding: '4px 10px 2px', fontSize: 9, color: 'rgba(255,255,255,0.28)', letterSpacing: '0.6px', textTransform: 'uppercase' }}>
-            Projects
-          </div>
-          {snapshots.map(sn => (
-            <div key={sn.file} style={{ display: 'flex', alignItems: 'center' }}>
-              <button
-                style={{ ...btnStyle, flex: 1, color: busyFile === sn.file ? 'rgba(120,170,255,0.9)' : 'rgba(255,255,255,0.70)' }}
-                onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.07)')}
-                onMouseLeave={e => (e.currentTarget.style.background = 'none')}
-                onClick={() => ask(`Load project "${sn.name}"? This replaces your current canvas.`, () => loadProject(sn.file))}
-              >
-                {busyFile === sn.file ? 'Loading…' : sn.name}
-              </button>
-              <button
-                title="Insert as new group on canvas"
-                style={iconBtn}
-                onMouseEnter={e => (e.currentTarget.style.color = 'rgba(120,170,255,0.8)')}
-                onMouseLeave={e => (e.currentTarget.style.color = 'rgba(255,255,255,0.22)')}
-                onClick={e => {
-                  e.stopPropagation()
-                  ask(`Insert "${sn.name}" into current canvas?`, () => insertProject(sn.file))
-                }}
-              >+</button>
-              <button
-                title="Overwrite this project with current canvas"
-                style={iconBtn}
-                onMouseEnter={e => (e.currentTarget.style.color = 'rgba(120,200,120,0.8)')}
-                onMouseLeave={e => (e.currentTarget.style.color = 'rgba(255,255,255,0.22)')}
-                onClick={e => {
-                  e.stopPropagation()
-                  ask(`Overwrite "${sn.name}" with current canvas?`, () => overwriteProject(sn))
-                }}
-              >↺</button>
-              <button
-                title="Delete project file"
-                style={{ ...iconBtn, padding: '4px 8px 4px 2px' }}
-                onMouseEnter={e => (e.currentTarget.style.color = 'rgba(255,100,100,0.7)')}
-                onMouseLeave={e => (e.currentTarget.style.color = 'rgba(255,255,255,0.22)')}
-                onClick={e => {
-                  e.stopPropagation()
-                  ask(`Delete project "${sn.name}"? This cannot be undone.`, () => deleteProject(sn.file))
-                }}
-              >×</button>
-            </div>
-          ))}
-          {savingProject ? (
-            <div style={{ padding: '6px 8px', display: 'flex', gap: 6 }}>
-              <input
-                ref={projectInputRef}
-                value={projectName}
-                onChange={e => setProjectName(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') {
-                    const name = projectName.trim()
-                    if (!name) return
-                    ask(`Save current canvas as new project "${name}"?`, saveCurrentAsProject)
-                  }
-                  if (e.key === 'Escape') { setSavingProject(false); setProjectName('') }
-                }}
-                placeholder="Project name…"
-                style={{
-                  flex: 1, background: 'rgba(255,255,255,0.07)',
-                  border: '1px solid rgba(255,255,255,0.15)',
-                  borderRadius: 5, outline: 'none',
-                  color: '#fff', fontSize: 11, padding: '4px 8px',
-                  fontFamily: 'inherit',
-                }}
-              />
-              <button
-                onClick={() => {
-                  const name = projectName.trim()
-                  if (!name) return
-                  ask(`Save current canvas as new project "${name}"?`, saveCurrentAsProject)
-                }}
-                style={{
-                  background: 'rgba(100,200,120,0.25)', border: '1px solid rgba(100,200,120,0.4)',
-                  borderRadius: 5, color: 'rgba(255,255,255,0.85)',
-                  fontSize: 11, fontWeight: 600, padding: '4px 10px',
-                  cursor: 'pointer', fontFamily: 'inherit',
-                }}
-              >Save</button>
-            </div>
-          ) : (
-            <button
-              style={{ ...btnStyle, color: 'rgba(100,200,120,0.75)' }}
-              onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.07)')}
-              onMouseLeave={e => (e.currentTarget.style.background = 'none')}
-              onClick={() => setSavingProject(true)}
-            >
-              + Save current canvas as project
-            </button>
-          )}
+          {/* ── Projects (your saved canvases), in folders ── */}
+          <ProjectBrowser
+            rev={rev}
+            busyFile={busyFile}
+            height={Math.max(180, Math.min(470, winH - 430))}
+            onOpen={p => ask(`Open project "${p.name}"? This replaces your current canvas.`, () => loadProject(p.file))}
+            onPlace={p => { void placeProject(p) }}
+            onSaveOver={p => ask(`Save the canvas over "${p.name}"?`, () => { void writeProject(p.name) })}
+            onDelete={p => ask(`Delete project "${p.name}"? This cannot be undone.`, () => { void deleteProject(p.file) })}
+            onSaveNew={saveNewProject}
+          />
 
           <div style={{ margin: '4px 8px', borderTop: '1px solid rgba(255,255,255,0.07)' }} />
 
@@ -589,7 +519,7 @@ export const TemplateMenu: React.FC = () => {
             background: 'rgba(0,0,0,0.55)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}
-          onClick={() => setConfirm(null)}
+          onClick={() => { confirm.onNo?.(); setConfirm(null) }}
         >
           <div
             onClick={e => e.stopPropagation()}
@@ -614,7 +544,7 @@ export const TemplateMenu: React.FC = () => {
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button
-                onClick={() => setConfirm(null)}
+                onClick={() => { confirm.onNo?.(); setConfirm(null) }}
                 style={{
                   background: 'rgba(255,255,255,0.05)',
                   border: '1px solid rgba(255,255,255,0.12)',

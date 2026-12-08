@@ -44,7 +44,7 @@ export interface ProjectBackup {
     boards: { boards: Record<string, unknown>; boardOrder: string[]; groups: unknown[]; version: number
       /** Card type colours (utils/cardTypes). Absent in older files. */
       typeColors?: Record<string, string>; usedNames?: string[] }
-    freenodes: { nodes: Record<string, unknown>; version: number }
+    freenodes: { nodes: Record<string, unknown>; version: number; frames?: Record<string, unknown> }
     canvas: { prefs: Record<string, unknown>; version: number }
     /** Where Cards / Blocks / Boards begin (store/zoomZonesStore). Absent in
      *  files exported before the zoom bar. */
@@ -92,7 +92,7 @@ function buildBackup(): ProjectBackup {
     app: 'genCraft',
     stores: {
       boards: { boards, boardOrder: bs.boardOrder, groups: bs.groups, typeColors: bs.typeColors, usedNames: bs.usedNames, version: BOARDS_VERSION },
-      freenodes: { nodes: fn.nodes, version: FREENODES_VERSION },
+      freenodes: { nodes: fn.nodes, version: FREENODES_VERSION, frames: fn.frames },
       canvas: { prefs: canvasPrefs, version: CANVAS_VERSION },
       zoomZones: zoomZonesSnapshot(),
     },
@@ -210,7 +210,7 @@ function setBackupState(backup: ProjectBackup): void {
     usedNames: boards.usedNames ?? [],
     selectedGroupIds: [],
   })
-  useFreeNodeStore.setState({ nodes: (freenodes?.nodes ?? {}) as never, selectedIds: [] })
+  useFreeNodeStore.setState({ nodes: (freenodes?.nodes ?? {}) as never, frames: (freenodes?.frames ?? {}) as never, selectedIds: [] })
   useCanvasStore.setState({
     ...(canvas.prefs as object),
     selectedBlockBoardIds: [],

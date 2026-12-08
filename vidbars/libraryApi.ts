@@ -39,7 +39,7 @@ import path from 'path'
 import type { Plugin } from 'vite'
 import { diskFileUrl, isServableDiskPath, isUncPath } from './src/utils/diskUrl'
 
-const LIGHT_VERSION = 1
+const LIGHT_VERSION = 2
 /** Past this a file cannot be read as one string; it is listed, unreadable. */
 const MAX_BYTES = 480 * 1024 * 1024
 /** A base64 picture this long or longer is swapped for its address. */
@@ -133,6 +133,21 @@ export function libraryApi(): Plugin {
     return { rel, d, abs, st }
   }
 
+  /** A save's name and date without reading it: a save is written with
+   *  them first, so they are in its first few hundred bytes. */
+  function peekHead(abs: string): { name: string; savedAt: number } | null {
+    try {
+      const fd = fs.openSync(abs, 'r')
+      const buf = Buffer.alloc(600)
+      const n = fs.readSync(fd, buf, 0, 600, 0)
+      fs.closeSync(fd)
+      const text = buf.subarray(0, n).toString('utf-8')
+      const name = /^\{\s*"name"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)
+      const at = /"savedAt"\s*:\s*(\d+)/.exec(text)
+      return name && at ? { name: JSON.parse(name[1]) as string, savedAt: Number(at[1]) } : null
+    } catch { return null }
+  }
+
   function listFiles(): LibraryFile[] {
     const out: LibraryFile[] = []
     const add = (rel: string, fallbackName: string, d = '') => {
@@ -142,7 +157,7 @@ export function libraryApi(): Plugin {
         const v = versionOf(st)
         // The name and date a project was saved under are inside the file;
         // the light copy has them once it exists.
-        const head = readHead(rel, d, v)
+        const head = readHead(rel, d, v) ?? peekHead(path.join(d || dir, rel))
         out.push({ file: rel, ...(d ? { dir: d } : {}), v, name: head?.name ?? fallbackName, savedAt: head?.savedAt ?? Math.round(st.mtimeMs), size: st.size })
       } catch { /* gone since the listing */ }
     }
@@ -225,7 +240,16 @@ export function libraryApi(): Plugin {
     // Only what has the shape of a card: saves go back a long way.
     const groups = (Array.isArray(doc.groups) ? doc.groups as GroupLike[] : [])
       .filter(g => g && typeof g.id === 'string' && Array.isArray(g.boardIds))
-    const text = JSON.stringify({ file: rel, ...(d ? { dir: d } : {}), v, name, savedAt, groups, boards: boardsOf(doc) })
+    // Its tiles, as places only: where each lies and how big, for a map of
+    // the whole project (utils/projectOutline). Not their contents.
+    const tiles = Object.values((doc.freeNodes && typeof doc.freeNodes === 'object' ? doc.freeNodes : {}) as Record<string, Doc>)
+      .filter(n => n && typeof n.id === 'string' && typeof n.x === 'number' && typeof n.width === 'number')
+      .map(n => ({
+        id: n.id, type: n.type, x: n.x, y: n.y, width: n.width, height: n.height, color: n.color,
+        ...(n.pin ? { pin: n.pin } : {}), ...(n.railDock ? { railDock: n.railDock } : {}),
+        ...(n.cardRef ? { cardRef: n.cardRef } : {}), ...(n.tileDeck ? { tileDeck: n.tileDeck } : {}),
+      }))
+    const text = JSON.stringify({ file: rel, ...(d ? { dir: d } : {}), v, name, savedAt, groups, boards: boardsOf(doc), tiles })
     try {
       fs.mkdirSync(cacheDir, { recursive: true })
       fs.writeFileSync(cached, text, 'utf-8')

@@ -325,8 +325,24 @@ export function freeNodeDefaultSize(type: FreeNodeType): { width: number; height
   return { width: DEFAULT_WIDTHS[type] ?? 200, height: DEFAULT_HEIGHTS[type] ?? 160 }
 }
 
+/** A FRAME on the canvas: a named box round a piece of work, such as a saved
+ *  project set down among other things (utils/pieceFrames). What is in it is
+ *  never stored: it is whatever lies inside the box, so things are put in
+ *  and taken out by moving them. `project`: the saved project it came from
+ *  and is saved back to. Canvas units. */
+export interface PieceFrame {
+  id: string
+  name: string
+  x: number; y: number; w: number; h: number
+  project?: { file: string; name: string }
+}
+
 interface FreeNodeStore {
   nodes: Record<string, FreeNodeData>
+  /** Frames round pieces of work (utils/pieceFrames). */
+  frames: Record<string, PieceFrame>
+  /** Add, change (a patch) or take away (null) a frame. */
+  setFrame: (id: string, frame: PieceFrame | Partial<PieceFrame> | null) => void
   selectedIds: string[]
   addFreeNode: (x: number, y: number, type: FreeNodeType) => string
   moveFreeNode: (id: string, dx: number, dy: number) => void
@@ -417,6 +433,13 @@ function setDownBelow(nodes: Record<string, FreeNodeData>, railId: string, which
 }
 
 export const useFreeNodeStore = create<FreeNodeStore>()(persist((set) => ({
+  frames: {},
+  setFrame: (id, frame) => set(s => {
+    const frames = { ...s.frames }
+    if (!frame) delete frames[id]
+    else frames[id] = { ...(frames[id] ?? {}), ...frame, id } as PieceFrame
+    return { frames }
+  }),
   nodes: {},
   selectedIds: [],
 
@@ -928,8 +951,8 @@ export const useFreeNodeStore = create<FreeNodeStore>()(persist((set) => ({
   name: 'vidbars-freenodes',
   // An empty tile set never replaces saved tiles unless they were deleted
   // in this session (utils/debouncedIDBStorage).
-  storage: createDebouncedIDBStorage<Pick<FreeNodeStore, 'nodes'>>(400, { isEmpty: (s) => Object.keys(s.nodes ?? {}).length === 0 }),
-  partialize: (s) => ({ nodes: s.nodes }),  // selectedIds is transient
+  storage: createDebouncedIDBStorage<Pick<FreeNodeStore, 'nodes' | 'frames'>>(400, { isEmpty: (s) => Object.keys(s.nodes ?? {}).length === 0 }),
+  partialize: (s) => ({ nodes: s.nodes, frames: s.frames }),  // selectedIds is transient
   // A 3D area, then a "3D scene", is a "3D set" (Brian 2026-11-10): the
   // old default names take the new one. A name of its own stays.
   merge: (persisted, current) => {
@@ -937,6 +960,6 @@ export const useFreeNodeStore = create<FreeNodeStore>()(persist((set) => ({
     for (const [id, n] of Object.entries(nodes)) {
       if (n.type === 'area' && (n.label === '3D area' || n.label === 'Area' || n.label === '3D scene')) nodes[id] = { ...n, label: '3D set' }
     }
-    return { ...current, ...(persisted as object), nodes }
+    return { ...current, ...(persisted as object), nodes, frames: (persisted as Partial<FreeNodeStore> | undefined)?.frames ?? {} }
   },
 }))

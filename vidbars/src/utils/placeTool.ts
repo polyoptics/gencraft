@@ -35,10 +35,16 @@ import { useRailUiStore } from '../store/railUiStore'
 import type { RailDropTarget } from './rail'
 import type { EffectKind } from './fx/effects'
 import type { CardType } from './cardTypes'
+import { commitPrepared, type Prepared } from './projectInsert'
+import { outlineOf } from './projectOutline'
+import { useUndoCoordinator } from '../store/undoCoordinator'
+import { useFreeNodeStore } from '../store/freeNodeStore'
 
 export type PlaceKind = 'viewer' | 'pool' | 'prompt' | 'history' | 'browser' | 'filmMixer' | 'storyline' | 'cabinet' | 'roughCut' | 'loopStrip' | 'attributes' | 'promptCards' | 'area' | 'stateSpace' | 'gen3d' | 'new'
   /** An effect card picked off the Effects palette (`effect` says which). */
   | 'effect'
+  /** A saved project picked to be set down (`project` holds it). */
+  | 'project'
 
 interface PlaceState {
   /** What is being placed, or null. */
@@ -55,9 +61,11 @@ interface PlaceState {
   /** kind 'new': the type of card picked off the New card palette, or null
    *  for the plain button (a card, or a note at board zoom). */
   cardType: CardType | null
+  /** kind 'project': the saved project, made ready (utils/projectInsert). */
+  project: { name: string; prepared: Prepared; onPlaced?: (placed: import('./projectInsert').Placed, box: PlaceBox) => void } | null
 }
 
-const IDLE: PlaceState = { kind: null, at: null, free: false, effect: null, rail: null, cardType: null }
+const IDLE: PlaceState = { kind: null, at: null, free: false, effect: null, rail: null, cardType: null, project: null }
 export const usePlacing = create<PlaceState>(() => ({ ...IDLE }))
 
 /** The id the strip's drop mark is held under while an effect is placed. */
@@ -85,6 +93,13 @@ export function startPlacingEffect(effect: EffectKind) {
 export function startPlacingCard(cardType: CardType) {
   markRail(null)
   usePlacing.setState({ ...IDLE, kind: 'new', cardType })
+}
+/** Pick a saved project up: the outline of all of it follows the mouse, and
+ *  the next click sets it down there, clear of what you can see it would
+ *  land on. `onPlaced` hears what was made. */
+export function startPlacingProject(name: string, prepared: Prepared, onPlaced?: (placed: import('./projectInsert').Placed, box: PlaceBox) => void) {
+  markRail(null)
+  usePlacing.setState({ ...IDLE, kind: 'project', project: { name, prepared, onPlaced } })
 }
 export function cancelPlacing() {
   markRail(null)
@@ -136,6 +151,7 @@ function footprint(kind: PlaceKind, zoom: number): Footprint {
     // An effect is a card, made at a card's face size (utils/effectCards).
     case 'effect': { const s = cardFaceSize(zoom); return { w: s.w, h: s.h, dy: 0 } }
     case 'storyline': return { w: 0, h: 0, dy: 0 }
+    case 'project': { const p = usePlacing.getState().project; const o = p ? outlineOf(p.prepared, zoom) : { w: 0, h: 0 }; return { w: o.w, h: o.h, dy: 0 } }
     case 'new': return newIsNote() ? freeNodeFootprint('note', zoom) : cardFootprint(zoom)
     default: return freeNodeFootprint(kind, zoom)
   }
@@ -165,7 +181,8 @@ export function placeBox(kind: PlaceKind, at: { cx: number; cy: number }, zoom: 
     }
     left = pull(left); top = pull(top)
   }
-  const isCard = (kind === 'new' && !newIsNote()) || kind === 'effect'
+  // A project holds cards of its own: it lies among the cards, not above them.
+  const isCard = (kind === 'new' && !newIsNote()) || kind === 'effect' || kind === 'project'
   if (!isCard && currentZone() === 'card') top = riseClearOfCards(left, top, fp.w, fp.h, zoom)
   return { left, top, w: fp.w, h: fp.h, dy: fp.dy }
 }
@@ -205,6 +222,18 @@ function placeAt(kind: PlaceKind, box: PlaceBox) {
     }
     // A 3D set comes with its card (utils/area3dCard).
     case 'area': bundleArea3dCard(addFreeNodeCentered('area', at)); break
+    case 'project': {
+      const p = usePlacing.getState().project
+      if (!p) break
+      const o = outlineOf(p.prepared, useCanvasStore.getState().zoom)
+      useUndoCoordinator.getState().checkpoint()
+      const placed = commitPrepared(p.prepared, box.left - o.x, box.top - o.y)
+      // Selected, so it can be nudged as one at once.
+      useBoardsStore.setState({ selectedGroupIds: placed.groups.filter(id => { const g = useBoardsStore.getState().groups.find(x => x.id === id); return !!g && !(g.deckAnchorId && g.deckAnchorId !== g.id && g.deckState && g.deckState !== 'open') }) })
+      useFreeNodeStore.setState({ selectedIds: placed.tiles.filter(id => { const n = useFreeNodeStore.getState().nodes[id]; return !!n && !n.railDock && !n.cardRef }) })
+      p.onPlaced?.(placed, box)
+      break
+    }
     case 'effect': break   // set down by the pointer handler, which knows what is under it
     default: addFreeNodeCentered(kind, at)
   }
@@ -213,7 +242,7 @@ function placeAt(kind: PlaceKind, box: PlaceBox) {
 /** Set tool `kind` down centred on canvas point `at`, as a click of the
  *  placing mouse there would (for a caller with no mouse: utils/agentDoor).
  *  The caller takes the undo checkpoint. */
-export function placeToolAt(kind: Exclude<PlaceKind, 'new'>, at: { cx: number; cy: number }): PlaceBox {
+export function placeToolAt(kind: Exclude<PlaceKind, 'new' | 'project'>, at: { cx: number; cy: number }): PlaceBox {
   const box = placeBox(kind, at, useCanvasStore.getState().zoom, true)
   placeAt(kind, box)
   return box

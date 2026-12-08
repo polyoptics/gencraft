@@ -198,6 +198,35 @@ function snapshotsApi(): Plugin {
         })
       })
 
+      // How the saved projects are arranged in the Templates list: folders,
+      // what lies in each, and the order (src/utils/projectTree). One small
+      // file beside the light copies; the saved projects themselves never
+      // move. Written whole to a temp file and then renamed.
+      const treeFile = path.join(dir, '.library', 'tree.json')
+      server.middlewares.use('/api/snapshots/tree', (req, res) => {
+        res.setHeader('Content-Type', 'application/json')
+        if (req.method === 'GET') {
+          try { res.end(fs.readFileSync(treeFile, 'utf-8')) } catch { res.end('{"v":1,"items":[]}') }
+          return
+        }
+        if (req.method !== 'POST') { res.statusCode = 405; res.end('{}'); return }
+        let body = ''
+        req.on('data', (chunk: Buffer) => { body += chunk.toString() })
+        req.on('end', () => {
+          try {
+            const data = JSON.parse(body)
+            if (!data || !Array.isArray(data.items)) throw new Error('not a tree')
+            fs.mkdirSync(path.dirname(treeFile), { recursive: true })
+            fs.writeFileSync(`${treeFile}.tmp`, JSON.stringify({ v: 1, items: data.items }, null, 1), 'utf-8')
+            fs.renameSync(`${treeFile}.tmp`, treeFile)
+            res.end('{"ok":true}')
+          } catch {
+            res.statusCode = 400
+            res.end(JSON.stringify({ error: 'Invalid tree' }))
+          }
+        })
+      })
+
       // A project cabinet's own files, in a folder of their own so they stay
       // out of the Templates list (utils/cabinetProjects). Written whole to a
       // temp file and then renamed: a failed save leaves nothing half-written.

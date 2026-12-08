@@ -21,6 +21,7 @@ import { isPanelType } from '../../utils/componentLinks'
 import { addFreeNodeCentered, addViewerCentered, createCardOrBoardAt, createStorylineAt } from '../../utils/canvasCreate'
 import { selectStorylinesInBox } from './StorylineLayer'
 import { PlaceGhost } from './PlaceGhost'
+import { FrameLayer } from './FrameLayer'
 import { canvasPointUnder, setEffectPlacer } from '../../utils/placeTool'
 import { GLCanvasHost } from '../Viewport3D/GLCanvasHost'
 import { WorldZoom } from './worldZoom'
@@ -1126,6 +1127,9 @@ export const InfiniteCanvas: React.FC<Props> = ({ children, initialCenterW = 100
       <div ref={overlayRef} data-tilt-stage="overlay" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', transformOrigin: '50% 50%' }} />
       {/* ── A toolbar button's outline on the mouse (utils/placeTool):
              last in the stage, over the cards, tilted with them. ── */}
+      {/* ── Frames round pieces of work (utils/pieceFrames): over the cards,
+             so a frame's name tab is always in reach. ── */}
+      <FrameLayer />
       <PlaceGhost />
       </div>
 

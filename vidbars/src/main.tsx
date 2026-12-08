@@ -63,6 +63,10 @@ import { snapshotSetMap } from './utils/mapSnapshot'
 import { useAgentChat } from './utils/agentChat'
 import { useAgentCursor } from './utils/agentCursor'
 import { useKreaBots } from './utils/kreaBots'
+import { usePlacing, startPlacingProject } from './utils/placeTool'
+import { useProjectTree } from './utils/projectTree'
+import { useLibraryStore, bringIn } from './utils/library'
+import { prepareSnapshot, commitPrepared } from './utils/projectInsert'
 
 // Expose stores for debugging. Anything you want to OBSERVE has to be here:
 // reaching a store through a dynamic import gets a second copy of the module
@@ -102,6 +106,10 @@ import { useKreaBots } from './utils/kreaBots'
   useExportProjectStore, exportSelection: { exportPlan, exportDocument },
   // The chat boxes, the agents' pointers, and the Krea bots (utils/kreaBots).
   useAgentChat, useAgentCursor, useKreaBots,
+  // Saved projects set down on the canvas (utils/projectInsert, placeTool) and their list (utils/projectTree).
+  usePlacing, useProjectTree, projects: { prepareSnapshot, commitPrepared, startPlacingProject },
+  // The saved projects' cards (utils/library).
+  useLibraryStore, library: { bringIn },
 }
 
 // One card shown in several places: an edit on one is on all (utils/linkedCards).

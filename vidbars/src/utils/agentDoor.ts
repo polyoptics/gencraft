@@ -875,7 +875,7 @@ function undoLast(args: Json): Json {
 
 // ── The tools on the canvas ─────────────────────────────────────────────
 
-const TOOL_KINDS: Record<string, { kind: Exclude<PlaceKind, 'new'>; label: string }> = {
+const TOOL_KINDS: Record<string, { kind: Exclude<PlaceKind, 'new' | 'project'>; label: string }> = {
   viewer: { kind: 'viewer', label: 'Viewer' }, media_pool: { kind: 'pool', label: 'Media Pool' },
   prompt_pad: { kind: 'prompt', label: 'Prompt Pad' }, card_prompts: { kind: 'promptCards', label: 'Card Prompts' },
   history: { kind: 'history', label: 'History' }, card_browser: { kind: 'browser', label: 'Card Browser' },

@@ -42,6 +42,8 @@ export interface LibraryProject {
   savedAt: number
   groups: ProjectGroup[]
   boards: Record<string, BoardData>
+  /** Where its tiles lie and how big (not their contents), for a map of it. */
+  tiles?: import('../store/freeNodeStore').FreeNodeData[]
 }
 
 /** One row of the library: a card of a saved project. */
