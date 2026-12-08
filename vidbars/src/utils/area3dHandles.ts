@@ -37,12 +37,12 @@ import { useBoardsStore } from '../store/boardsStore'
 import { PATH_KEY, type ManipHit } from '../three/tiltScene'
 import { useNotesUi } from '../store/notesStore'
 import { holdPoints, moveHeld, turnHeld, sizeHeld, type PointsHeld } from './pathEdit'
-import { placeNow, dataKey, sceneOf } from './area3dScene'
+import { placeNow, dataKey, sceneOf, standsIn } from './area3dScene'
 import { handlesLive, flatLiveSelected } from './liveTop'
 import { useManip, MANIP_SIZE_STEP, MANIP_SIZE_MIN, MANIP_SIZE_MAX } from '../store/manipStore'
 import { standOf, dockedHeight, setCardEmphasis, setCardHeight } from './stickDock'
 import { useWorldScale } from './worldScale'
-import { freeTurn, stretchBy, quarterable, quarterStamp, turnPreview, stretchPreview } from '../three/modelQuarter'
+import { freeTurn, stretchBy, without, quarterable, quarterStamp, turnPreview, stretchPreview } from '../three/modelQuarter'
 
 type Q = [number, number, number, number]
 const mul = (a: Q, b: Q): Q => [
@@ -112,6 +112,51 @@ function heldWith(key: string): Held[] {
   }
   return out
 }
+/** The selected 3D models' rotation, or their scale, back as it came
+ *  (Brian 2026-12-08: "There also needs to be a way to reset the scale.
+ *  Because you could get some weird non-uniform places"; "Same for
+ *  rotations"): the tags' reset buttons beside Rotate E and Scale R. In a
+ *  3D set, its turn there, or its stretch and size there (back to its
+ *  card's). On its own card, the turn or the stretch kept with its file
+ *  (the bottom buttons' quarter turns stay: they have "As it came"), and
+ *  with the stretch its size on its card. One step back undoes it. */
+export function resetSelected(what: 'rotate' | 'scale') {
+  const fs = useFreeNodeStore.getState(), bs = useBoardsStore.getState()
+  const keys = [
+    ...fs.selectedIds.filter(id => fs.nodes[id]?.type === 'model').map(id => `node:${id}`),
+    ...bs.selectedGroupIds.filter(id => !!cardModel(id)).map(id => `card:${id}`),
+  ]
+  let stepped = false
+  const step = () => { if (!stepped) { stepped = true; useUndoCoordinator.getState().checkpoint() } }
+  const done = new Set<string>()
+  for (const key of keys) {
+    const dk = dataKey(key)
+    if (done.has(dk)) continue
+    done.add(dk)
+    const ms = useModelScaleStore.getState()
+    if (standsIn(key)) {
+      if (what === 'rotate') { if (ms.poseOf[dk]) { step(); ms.setPose(dk, null) } }
+      else if (ms.stretchOf[dk] || ms.setSizeOf[dk] !== undefined) {
+        step()
+        ms.setStretch(dk, null)
+        const setSizeOf = { ...useModelScaleStore.getState().setSizeOf }
+        delete setSizeOf[dk]
+        useModelScaleStore.setState({ setSizeOf })
+      }
+      continue
+    }
+    const url = models.info?.(key)?.url ?? (key.startsWith('card:') ? cardModel(key.slice(5))?.url : null) ?? null
+    const qt = quarterable(url) ? ms.quarterOf[url] : undefined
+    if (what === 'rotate') {
+      if (url && qt?.free) { step(); ms.setQuarter(url, without(qt, 'free')) }
+      continue
+    }
+    if (url && qt?.stretch) { step(); ms.setQuarter(url, without(qt, 'stretch')) }
+    const size = ownSize(key, dk)
+    if (size?.plain && Math.abs(size.k0 - 1) > 1e-4) { step(); size.write(1) }
+  }
+}
+
 let hover: string | null = null
 /** The click that ends a handle drag selects nothing. */
 let eatClick = false

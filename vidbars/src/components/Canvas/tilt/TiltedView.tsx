@@ -2,6 +2,7 @@ import { CAMERA_DOCK_W, ZOOM_BAR_W, DOCK_SLIDE, DOCK_LINE } from './ViewCube'
 import { useZoomZonesStore } from '../../../store/zoomZonesStore'
 import React, { useEffect, useRef, useState } from 'react'
 import { dataKey, standsIn } from '../../../utils/area3dScene'
+import { resetSelected } from '../../../utils/area3dHandles'
 import { useManip } from '../../../store/manipStore'
 import { useTiltStats, soloSize, setSoloSize } from './TiltModels'
 import { flushSync } from 'react-dom'
@@ -1070,8 +1071,14 @@ export const TiltedView: React.FC = () => {
         <div style={col}>
         <button style={btn(manip.models)} onClick={() => manip.set({ models: !manip.models })} aria-pressed={manip.models} title="Models stand up off the cards on the canvas. Off, they stay flat; a 3D set's models and a Viewer's still stand">Models</button>
         <button style={btn(manip.mode === 'move')} onClick={() => manip.set({ mode: 'move' })} title="Move handles on a selected model in a 3D set, or on a curve’s selected points (W). Ctrl-click an arrow to move on the plane across it; Ctrl-click the middle square for the camera's plane again">Move W</button>
-        <button style={btn(manip.mode === 'rotate')} onClick={() => manip.set({ mode: 'rotate' })} title="Rotate handles (E): a model, or a curve’s selected points about their middle. Hold a ring by its lit arcs; drag the model itself to turn it freely. The dashed outer ring turns it on the camera's plane. + and - size the handles">Rotate E</button>
-        <button style={btn(manip.mode === 'scale')} onClick={() => manip.set({ mode: 'scale' })} title="Scale handles (R): an axis box stretches along the model's own axis, the middle sizes it. On a curve’s selected points, they spread from their middle or draw in">Scale R</button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          <button style={{ ...btn(manip.mode === 'rotate'), flex: 1 }} onClick={() => manip.set({ mode: 'rotate' })} title="Rotate handles (E): a model, or a curve’s selected points about their middle. Hold a ring by its lit arcs; drag the model itself to turn it freely. The dashed outer ring turns it on the camera's plane. + and - size the handles">Rotate E</button>
+          <button style={{ ...btn(false), padding: '3px 6px' }} onClick={() => resetSelected('rotate')} title="Reset rotation: the selected 3D models stand as they came again (the quarter turns under a 3D model stay)" aria-label="Reset rotation: the selected 3D models stand as they came again (the quarter turns under a 3D model stay)">↺</button>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          <button style={{ ...btn(manip.mode === 'scale'), flex: 1 }} onClick={() => manip.set({ mode: 'scale' })} title="Scale handles (R): an axis box stretches along the model's own axis, the middle sizes it. On a curve’s selected points, they spread from their middle or draw in">Scale R</button>
+          <button style={{ ...btn(false), padding: '3px 6px' }} onClick={() => resetSelected('scale')} title="Reset scale: the selected 3D models are their own shape and size again" aria-label="Reset scale: the selected 3D models are their own shape and size again">↺</button>
+        </div>
         <button style={btn(manip.local)} onClick={() => manip.set({ local: !manip.local })} aria-pressed={manip.local} title="Handles on the model's own axes. Off, on the world's">Local</button>
         {stats.held > 0 && (
           <span style={{ color: '#ffcf5a' }} title={`The triangle budget (3 million) is full: ${stats.held} model${stats.held === 1 ? '' : 's'} in view, furthest from the middle, stay flat. Standing now: ${(stats.tris / 1e6).toFixed(1)} M triangles`}>

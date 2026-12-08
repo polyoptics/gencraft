@@ -73,6 +73,13 @@ export function stretchBy(now: ModelQuarter | undefined | null, f: [number, numb
   return pack(now?.q ?? [0, 0, 0, 1], !!now?.mirror, now?.free, s)
 }
 
+/** `now` without its turn by hand ('free') or its stretch: the quarter
+ *  turns and the mirror stay. null: as it came. */
+export function without(now: ModelQuarter | undefined | null, part: 'free' | 'stretch'): ModelQuarter | null {
+  if (!now) return null
+  return pack(now.q, !!now.mirror, part === 'free' ? undefined : now.free, part === 'stretch' ? undefined : now.stretch)
+}
+
 /** A stretch being made by hand on the 3D model of card or tile `key`
  *  (times what it has, along its own axes), shown as it is dragged and
  *  kept (stretchBy) when let go, as turnPreview. `refit`: told, when the
