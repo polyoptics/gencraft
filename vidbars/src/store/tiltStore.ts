@@ -632,8 +632,10 @@ export interface PieceView { q: [number, number, number, number]; foot: [number,
  *  turn by hand on top of those (the rotate handles on a 3D model on its
  *  own card, Brian 2026-12-08: "those would all be like default offsets
  *  ... The same way, kind of flipping the view with the bottom buttons
- *  turns the model"). */
-export interface ModelQuarter { q: [number, number, number, number]; mirror?: boolean; free?: [number, number, number, number] }
+ *  turns the model"); `stretch` its size along its own axes, [x, y, z]
+ *  (the scale handles' axis boxes there, Brian 2026-12-08: "The whole
+ *  point of scale is to have non-uniform scale"). */
+export interface ModelQuarter { q: [number, number, number, number]; mirror?: boolean; free?: [number, number, number, number]; stretch?: [number, number, number] }
 
 export interface ScenePlace { dx: number; dy: number; h: number }
 /** A camera primitive's lens: `mm` focal length (on a 36 mm wide frame),

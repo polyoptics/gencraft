@@ -11,7 +11,7 @@
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { acquireModel, releaseModel, disposeInstance } from './modelCache'
-import { quarterStamp, modelBody, quarterable } from './modelQuarter'
+import { quarterStamp, modelBody, quarterable, quarterOfUrl, stretchPreview } from './modelQuarter'
 import { computePosedBounds } from './orbitState'
 import { createLook, applyLook, disposeLook, wireColor, wireColorChanged, type LookInstance, type ModelShade } from './modelLook'
 import { gradeLook, type Grade } from './modelMaps'
@@ -290,6 +290,11 @@ export const trianglesOf = (url: string): number | undefined => measured.get(url
 
 interface Standing {
   url: string
+  key: string
+  /** Being stretched by its scale handles on its own card
+   *  (modelQuarter stretchPreview): the part of this copy it is shown
+   *  on, as that part was. */
+  stretchBase?: { node: THREE.Object3D; scale: THREE.Vector3; pos: THREE.Vector3 } | null
   stand: THREE.Group       // on the plane; local +Y is the plane's normal
   turn: THREE.Group        // turntable about that normal
   /** The user's own turn of the model (Alt-drag on it), about its middle. */
@@ -485,8 +490,9 @@ interface Manip {
   /** Its axes in scene axes: the model's turn (own axes) or none (world). */
   lq: THREE.Quaternion
   mode: ManipSettings['mode'] | null; plane: ManipSettings['plane']
-  /** On a model on its own card: its own few handles (OWN_PARTS). */
-  own: boolean
+  /** On a model on its own card: its own few handles (OWN_PARTS). 2: one
+   *  from a file, which keeps a turn and a stretch; 1: a shape made here. */
+  own: 0 | 1 | 2
 }
 const DEF_MANIP: ManipSettings = { mode: 'move', local: false, plane: 'cam' }
 const ONE3: [number, number, number] = [1, 1, 1]
@@ -562,7 +568,10 @@ const PARTS_OF: Record<ManipSettings['mode'], ManipPart[]> = {
 /** The handles of a model on its own card, in no 3D set (Brian
  *  2026-12-08): it is lifted straight up and down, turned any way, and
  *  sized whole. */
-const OWN_PARTS: ManipPart[] = ['my', 'rx', 'ry', 'rz', 'rc', 's']
+const OWN_PARTS: ManipPart[] = ['my', 'rx', 'ry', 'rz', 'rc', 's', 'sx', 'sy', 'sz']
+/** How small a card's width fits a model this size (tiltScene frame). */
+const fitOf = (v: THREE.Vector3) => Math.min(0.6 / Math.max(v.x, v.z, 1e-6), 1.1 / Math.max(v.y, 1e-6))
+const ownQ = new THREE.Quaternion(), ownQ2 = new THREE.Quaternion()
 /** The stand's turn: its y off the plane. */
 const rideQ = new THREE.Quaternion()
 /** Looking straight down, how many times further off than the canvas's
@@ -705,7 +714,7 @@ function makeManip(): Manip {
   }
   add('s', new THREE.Mesh(M_BOX, MANIP_MATS.s), 1004)
   group.visible = false
-  return { group, meshes, hot: null, square, outer, lq: new THREE.Quaternion(), mode: null, plane: 'cam', own: false }
+  return { group, meshes, hot: null, square, outer, lq: new THREE.Quaternion(), mode: null, plane: 'cam', own: 0 }
 }
 
 export function createTiltScene(canvas: HTMLCanvasElement) {
@@ -861,7 +870,7 @@ export function createTiltScene(canvas: HTMLCanvasElement) {
     wall.visible = false
     groundDeco.add(wall)
     const s: Standing = {
-      url, stand, turn, orient, pose, gizmo: null, rig: null, tint: null, baseColors: null, back: null, spun: [], inst: null, size: new THREE.Vector3(), unit: 1, unitSet: false, triangles: 0,
+      url, key, stand, turn, orient, pose, gizmo: null, rig: null, tint: null, baseColors: null, back: null, spun: [], inst: null, size: new THREE.Vector3(), unit: 1, unitSet: false, triangles: 0,
       figure, wall, wallText: '', look: null, dead: false, seen: frameNo, shownAt: 0,
       mats: [], alpha: -1, base: 0, footR: 0, quarter: 0, swapping: false, turnAt: null, lie: -1,
     }
@@ -891,6 +900,15 @@ export function createTiltScene(canvas: HTMLCanvasElement) {
         measured.set(url, m)
       }
       s.quarter = stamp
+      s.stretchBase = null
+      // Stretched by its scale handles on its own card: its size on the
+      // card is kept as it was left (the card fits the new shape anew).
+      const sp = stretchPreview.now
+      if (sp?.refit && sp.key === s.key && sp.until === stamp && s.size.lengthSq() > 0) {
+        const f = sp.refit
+        sp.refit = undefined
+        f(fitOf(s.size) / fitOf(m.size))
+      }
       // Squared up another way: its turn starts again from there.
       s.turnAt = null
       s.size.copy(m.size)
@@ -1504,7 +1522,7 @@ export function createTiltScene(canvas: HTMLCanvasElement) {
       // On its own card, in no 3D set: selected it has its own few handles
       // (not lying in the side view; a shape made here has no turn of its
       // own to keep, so no rings).
-      const own = !placed && !tg.mini && !tg.lie && !st.canPlace?.(tg.key) && !!st.ownHandles?.(tg.key)
+      const own: 0 | 1 | 2 = !placed && !tg.mini && !tg.lie && !st.canPlace?.(tg.key) && !!st.ownHandles?.(tg.key) ? (quarterable(s.url) ? 2 : 1) : 0
       // Riding a path, it is turned as the path has it: about its feet,
       // so it keeps to the path as it leans; a camera about its middle,
       // as it turns in the hand (looking through it, that is what its
@@ -1519,9 +1537,9 @@ export function createTiltScene(canvas: HTMLCanvasElement) {
         // already turning turn animation"), each time the turning starts:
         // Turn switched on, the model coming up out of its card, or
         // squared up another way. So a row of them turns together.
-        // (With its rotate handles out it holds still, squarely as it
-        // stands: what they turn is that.)
-        const turning = st.turn && !placed && s.stand.visible && !tg.lie && !(own && st.selected.has(tg.key) && st.manip?.mode === 'rotate')
+        // (With its rotate or scale handles out it holds still, squarely
+        // as it stands: what they turn and stretch is that.)
+        const turning = st.turn && !placed && s.stand.visible && !tg.lie && !(own && st.selected.has(tg.key) && (st.manip?.mode ?? 'move') !== 'move')
         if (!into) { if (!turning) s.turnAt = null; else if (s.turnAt === null) s.turnAt = now }
         const a = turning ? (now - (s.turnAt ?? now)) / 1000 * 0.6 : 0
         s.turn.rotation.set(0, a, 0)
@@ -1532,6 +1550,20 @@ export function createTiltScene(canvas: HTMLCanvasElement) {
       // copy till the one that has the turn is in.
       const pv = own ? st.turnPreview?.(tg.key) : undefined
       if (pv && s.quarter < pv.until) s.pose.quaternion.set(pv.q[0], pv.q[1], pv.q[2], pv.q[3])
+      // Being stretched by its scale boxes there: shown on this copy, along
+      // the model's own axes, till the one that has the stretch is in.
+      const sp = own && stretchPreview.now?.key === tg.key ? stretchPreview.now : null
+      if (sp && s.inst && s.quarter < sp.until) {
+        const node = (s.inst.userData.quarterTurned as THREE.Object3D | undefined) ?? s.inst
+        if (!s.stretchBase || s.stretchBase.node !== node) s.stretchBase = { node, scale: node.scale.clone(), pos: node.position.clone() }
+        const b = s.stretchBase
+        node.scale.set(b.scale.x * sp.f[0], b.scale.y * sp.f[1], b.scale.z * sp.f[2])
+        // (As it came, it is seated by its own box: its feet stay down.)
+        if (node === s.inst) node.position.set(b.pos.x * sp.f[0], b.pos.y * sp.f[1] + s.size.y / 2 * (sp.f[1] - 1), b.pos.z * sp.f[2])
+      } else if (s.stretchBase) {
+        s.stretchBase.node.scale.copy(s.stretchBase.scale); s.stretchBase.node.position.copy(s.stretchBase.pos)
+        s.stretchBase = null
+      }
       if (rq && (s.rig || mid)) s.pose.quaternion.premultiply(rideQ.set(rq[0], rq[1], rq[2], rq[3]))
       // Its colour (Brian 2026-11-08): over its materials' own.
       const tint = (s.look && st.tintFor?.(tg.key)) || null
@@ -1552,7 +1584,7 @@ export function createTiltScene(canvas: HTMLCanvasElement) {
         }
       }
       // Its manipulator: in a 3D area's scene, selected, standing.
-      const handles = (placed || !!st.canPlace?.(tg.key) || (own && !(st.manip?.mode === 'rotate' && !quarterable(s.url)))) && st.selected.has(tg.key) && !!s.inst && ease > 0.5
+      const handles = (placed || !!st.canPlace?.(tg.key) || (own && !(st.manip?.mode === 'rotate' && own < 2))) && st.selected.has(tg.key) && !!s.inst && ease > 0.5
       if (handles && !s.gizmo) { s.gizmo = makeManip(); manipRoot.add(s.gizmo.group) }
       // Stretched along its own axes (scale handles), feet kept down.
       const sv = st.stretchFor?.(tg.key) ?? ONE3
@@ -1565,7 +1597,7 @@ export function createTiltScene(canvas: HTMLCanvasElement) {
       }
       if (s.gizmo) {
         const g = s.gizmo
-        g.group.visible = handles
+        g.group.visible = !!handles
         if (handles) {
           const m = st.manip ?? DEF_MANIP
           // At the model's middle (where it turns about).
@@ -1573,12 +1605,18 @@ export function createTiltScene(canvas: HTMLCanvasElement) {
           // On the model's own axes, or the world's. Scale always stretches
           // along its own.
           if (m.local || m.mode === 'scale') g.lq.copy(s.pose.quaternion); else g.lq.identity()
+          // (On its own card the boxes stretch it along the axes it came
+          // with, however it has been squared up and turned since.)
+          if (own === 2 && m.mode === 'scale') {
+            const qt = quarterOfUrl(s.url)
+            if (qt) { ownQ.set(qt.q[0], qt.q[1], qt.q[2], qt.q[3]); if (qt.free) ownQ.premultiply(ownQ2.set(qt.free[0], qt.free[1], qt.free[2], qt.free[3])); g.lq.copy(ownQ) }
+          }
           g.group.quaternion.copy(STAND_Q).multiply(g.lq)
           if (g.mode !== m.mode || g.own !== own) {
             g.mode = m.mode
             g.own = own
             const show = PARTS_OF[m.mode]
-            for (const [p, list] of g.meshes) for (const x of list) x.visible = show.includes(p) && (!own || OWN_PARTS.includes(p))
+            for (const [p, list] of g.meshes) for (const x of list) x.visible = show.includes(p) && (!own || (OWN_PARTS.includes(p) && (own === 2 || p === 's' || p === 'my')))
           }
           g.plane = m.plane
           if (m.plane !== 'cam') g.square.quaternion.copy(SQUARE_Q[m.plane])
@@ -2147,7 +2185,7 @@ export function createTiltScene(canvas: HTMLCanvasElement) {
         if (od < 9 && oa <= OUTER_HALF + 0.03) take({ key, part: 'rc', c, axis: sceneV(toLocal(new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 2)).normalize()), sign: -1 }, od, 0)
       } else {
         ;(['x', 'y', 'z'] as const).forEach((a, i) => {
-          if (g.own) return
+          if (g.own === 1) return
           const A = AXES[a]
           const d = along(A, 0.15, 0.98)
           if (d < 8) {

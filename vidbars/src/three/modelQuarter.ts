@@ -53,10 +53,32 @@ export function stepQuarter(now: ModelQuarter | undefined | null, step: QuarterS
   else q = mul(STEP_Q[step], q0)
   q = q.map(snap) as Quat
   if (q[3] < 0 || (q[3] === 0 && (q[0] < 0 || (q[0] === 0 && (q[1] < 0 || (q[1] === 0 && q[2] < 0)))))) q = q.map(v => -v || 0) as Quat
-  if (free && Math.abs(free[3]) > 0.999999) free = undefined
-  if (q[3] === 1 && !mirror && !free) return null
-  return { q, ...(mirror ? { mirror: true } : {}), ...(free ? { free } : {}) }
+  return pack(q, mirror, free, now?.stretch)
 }
+
+/** A squaring up from its parts; null when that is as the model came. */
+function pack(q: Quat, mirror: boolean, free: Quat | undefined, stretch: [number, number, number] | undefined): ModelQuarter | null {
+  if (free && Math.abs(free[3]) > 0.999999) free = undefined
+  if (stretch && stretch.every(v => Math.abs(v - 1) < 1e-4)) stretch = undefined
+  if (q[3] === 1 && !mirror && !free && !stretch) return null
+  return { q, ...(mirror ? { mirror: true } : {}), ...(free ? { free } : {}), ...(stretch ? { stretch } : {}) }
+}
+
+/** `now` stretched by `f` more along the model's own axes ([x, y, z];
+ *  the scale handles' axis boxes on a 3D model on its own card). null: as
+ *  it came. */
+export function stretchBy(now: ModelQuarter | undefined | null, f: [number, number, number]): ModelQuarter | null {
+  const s0 = now?.stretch ?? [1, 1, 1]
+  const s = s0.map((v, i) => Math.min(50, Math.max(0.02, v * f[i]))) as [number, number, number]
+  return pack(now?.q ?? [0, 0, 0, 1], !!now?.mirror, now?.free, s)
+}
+
+/** A stretch being made by hand on the 3D model of card or tile `key`
+ *  (times what it has, along its own axes), shown as it is dragged and
+ *  kept (stretchBy) when let go, as turnPreview. `refit`: told, when the
+ *  copy that has it is in, how much smaller a card now fits it (old fit
+ *  over new), so its size can be kept as it was left. */
+export const stretchPreview: { now: { key: string; f: [number, number, number]; until: number; refit?: (ratio: number) => void } | null } = { now: null }
 
 const unit = (q: Quat): Quat => { const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l] }
 
@@ -64,11 +86,7 @@ const unit = (q: Quat): Quat => { const l = Math.hypot(q[0], q[1], q[2], q[3]) |
  *  now: the rotate handles on a 3D model on its own card). null: as it
  *  came. */
 export function freeTurn(now: ModelQuarter | undefined | null, turn: Quat): ModelQuarter | null {
-  let free: Quat | undefined = unit(mul(turn, now?.free ?? [0, 0, 0, 1]))
-  if (Math.abs(free[3]) > 0.999999) free = undefined
-  const q: Quat = now?.q ?? [0, 0, 0, 1]
-  if (!free && q[3] === 1 && !now?.mirror) return null
-  return { q, ...(now?.mirror ? { mirror: true } : {}), ...(free ? { free } : {}) }
+  return pack(now?.q ?? [0, 0, 0, 1], !!now?.mirror, unit(mul(turn, now?.free ?? [0, 0, 0, 1])), now?.stretch)
 }
 
 /** A turn being made by hand on the 3D model of card or tile `key`, shown
@@ -111,7 +129,7 @@ useModelScaleStore.subscribe((s, p) => {
   if (s.quarterOf === p.quarterOf) return
   for (const url of new Set([...Object.keys(s.quarterOf), ...Object.keys(p.quarterOf)])) {
     const a = s.quarterOf[url], b = p.quarterOf[url]
-    if (a === b || (a && b && !!a.mirror === !!b.mirror && a.q.every((v, i) => v === b.q[i]) && !a.free === !b.free && (a.free ?? []).every((v, i) => v === b.free![i]))) continue
+    if (a === b || (a && b && !!a.mirror === !!b.mirror && a.q.every((v, i) => v === b.q[i]) && !a.free === !b.free && (a.free ?? []).every((v, i) => v === b.free![i]) && !a.stretch === !b.stretch && (a.stretch ?? []).every((v, i) => v === b.stretch![i]))) continue
     stamps.set(url, quarterStamp(url) + 1)
     const fresh = useModelScaleStore.persist?.hasHydrated?.() ?? true
     for (const fn of listeners) { try { fn(url, fresh) } catch (e) { console.warn('[modelQuarter]', e) } }
@@ -139,7 +157,8 @@ export function squareUp(url: string, inst: THREE.Object3D): THREE.Object3D {
   const wrap = new THREE.Group(), turned = new THREE.Group()
   turned.quaternion.set(qt.q[0], qt.q[1], qt.q[2], qt.q[3])
   if (qt.free) turned.quaternion.premultiply(new THREE.Quaternion(qt.free[0], qt.free[1], qt.free[2], qt.free[3]))
-  if (qt.mirror) turned.scale.x = -1
+  if (qt.stretch) turned.scale.set(qt.stretch[0], qt.stretch[1], qt.stretch[2])
+  if (qt.mirror) turned.scale.x *= -1
   if (!box.isEmpty()) {
     turned.updateMatrix()
     const b = box.clone().applyMatrix4(turned.matrix)
@@ -149,6 +168,7 @@ export function squareUp(url: string, inst: THREE.Object3D): THREE.Object3D {
   wrap.add(turned)
   wrap.animations = inst.animations
   wrap.userData.quarterBody = inst
+  wrap.userData.quarterTurned = turned
   wrap.userData.quarterStamp = stamp
   return wrap
 }

@@ -42,7 +42,7 @@ import { handlesLive, flatLiveSelected } from './liveTop'
 import { useManip, MANIP_SIZE_STEP, MANIP_SIZE_MIN, MANIP_SIZE_MAX } from '../store/manipStore'
 import { standOf, dockedHeight, setCardEmphasis, setCardHeight } from './stickDock'
 import { useWorldScale } from './worldScale'
-import { freeTurn, quarterable, quarterStamp, turnPreview } from '../three/modelQuarter'
+import { freeTurn, stretchBy, quarterable, quarterStamp, turnPreview, stretchPreview } from '../three/modelQuarter'
 
 type Q = [number, number, number, number]
 const mul = (a: Q, b: Q): Q => [
@@ -58,7 +58,7 @@ type Held = { dk: string; q0: Q; k0: number; s0: [number, number, number]; p0: S
 /** A model on its own card, as a handle drag found it: how high it
  *  floats, its file, and what its size is and how that is written (none:
  *  held as it is, as with True size on). */
-type Own = { h0: number; url: string | null; size: { k0: number; write: (k: number) => void } | null; turned: Q | null }
+type Own = { h0: number; url: string | null; size: { k0: number; write: (k: number) => void; plain?: boolean } | null; turned: Q | null; stretched: [number, number, number] | null }
 let drag: (ManipHit & Held & { x0: number; y0: number; a0: number; zoom: number; path?: PointsHeld; with: Held[]; mine?: Own }) | null = null
 
 /** What sizes the 3D model of card or tile `key` on its own card, and
@@ -78,6 +78,7 @@ function ownSize(key: string, dk: string): Own['size'] {
   }
   return {
     k0: useModelScaleStore.getState().sizeOf[dk] ?? 1,
+    plain: true,
     write: k => {
       const ms = useModelScaleStore.getState()
       // Placed in a set that still goes by this size: the set keeps it.
@@ -166,7 +167,7 @@ function onDown(e: PointerEvent) {
   useUndoCoordinator.getState().checkpoint()
   // On its own card, in no 3D set: its own few handles.
   const mine: Own | undefined = !g.own ? undefined
-    : { h0: ms.floatOf[dk] ?? 0, url: models.info?.(g.key)?.url ?? null, size: g.part === 's' ? ownSize(g.key, dk) : null, turned: null }
+    : { h0: ms.floatOf[dk] ?? 0, url: models.info?.(g.key)?.url ?? null, size: g.part[0] === 's' ? ownSize(g.key, dk) : null, turned: null, stretched: null }
   drag = {
     ...g, dk, x0: e.clientX, y0: e.clientY, a0: Math.atan2(e.clientY - g.c.y, e.clientX - g.c.x),
     q0: (ms.poseOf[dk] as Q | undefined) ?? [0, 0, 0, 1], k0: ms.setSizeOf[dk] ?? ms.sizeOf[dk] ?? 1,
@@ -274,6 +275,13 @@ function onMove(e: PointerEvent) {
     } else if (p === 's') {
       // Right or up grows it, left or down shrinks it: twice as big per 120 px.
       o.size?.write(Math.min(8, Math.max(0.1, o.size.k0 * 2 ** ((mx - my) / 120))))
+    } else if (p[0] === 's' && quarterable(o.url)) {
+      // Stretched along one of the axes it came with: out along it grows,
+      // twice per 100 px. Shown as it goes, kept when let go.
+      const f: [number, number, number] = [1, 1, 1]
+      f[d.k!] = Math.min(50, Math.max(0.02, 2 ** ((mx * d.dir!.x + my * d.dir!.y) / 100)))
+      o.stretched = f
+      stretchPreview.now = { key: d.key, f, until: Infinity }
     } else if (p[0] === 'r' && quarterable(o.url)) {
       // Turned as it stands now: shown as it goes, kept when let go.
       const ax = d.axis!
@@ -353,6 +361,18 @@ function onUp(e: PointerEvent) {
     const url = drag.mine.url, ms = useModelScaleStore.getState()
     ms.setQuarter(url, freeTurn(ms.quarterOf[url], drag.mine.turned))
     turnPreview.now = { key: drag.key, q: drag.mine.turned, until: quarterStamp(url) }
+  }
+  // A stretch made there: kept with the file too, and its size on its
+  // card left as it was let go (a card fits a new shape anew).
+  if (drag.mine?.stretched && quarterable(drag.mine.url)) {
+    const url = drag.mine.url, ms = useModelScaleStore.getState(), o = drag.mine
+    const before = quarterStamp(url)
+    ms.setQuarter(url, stretchBy(ms.quarterOf[url], o.stretched!))
+    const size = o.size
+    stretchPreview.now = {
+      key: drag.key, f: o.stretched!, until: quarterStamp(url),
+      refit: quarterStamp(url) !== before && size?.plain ? r => { if (Number.isFinite(r) && r > 0 && Math.abs(r - 1) > 1e-4) size.write(Math.min(8, Math.max(0.1, size.k0 * r))) } : undefined,
+    }
   }
   if (!drag.path && !drag.mine && drag.part[0] === 'm' && useModelScaleStore.getState().placeOf[drag.dk]) {
     const id = drag.key.slice(drag.key.indexOf(':') + 1)
