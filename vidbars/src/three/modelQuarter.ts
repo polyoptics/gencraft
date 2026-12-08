@@ -45,13 +45,37 @@ export function stepQuarter(now: ModelQuarter | undefined | null, step: QuarterS
   const q0: Quat = now?.q ?? [0, 0, 0, 1]
   let mirror = !!now?.mirror
   let q: Quat
-  if (step === 'mirror') { mirror = !mirror; q = [q0[0], -q0[1], -q0[2], q0[3]] }
+  // Turned by hand as well (`free`, on top of the quarter turns): the
+  // press is still made as it stands now, so it goes on top of that.
+  let free = now?.free
+  if (step === 'mirror') { mirror = !mirror; q = [q0[0], -q0[1], -q0[2], q0[3]]; if (free) free = [free[0], -free[1], -free[2], free[3]] }
+  else if (free) { q = q0; free = unit(mul(STEP_Q[step], free)) }
   else q = mul(STEP_Q[step], q0)
   q = q.map(snap) as Quat
   if (q[3] < 0 || (q[3] === 0 && (q[0] < 0 || (q[0] === 0 && (q[1] < 0 || (q[1] === 0 && q[2] < 0)))))) q = q.map(v => -v || 0) as Quat
-  if (q[3] === 1 && !mirror) return null
-  return mirror ? { q, mirror: true } : { q }
+  if (free && Math.abs(free[3]) > 0.999999) free = undefined
+  if (q[3] === 1 && !mirror && !free) return null
+  return { q, ...(mirror ? { mirror: true } : {}), ...(free ? { free } : {}) }
 }
+
+const unit = (q: Quat): Quat => { const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l] }
+
+/** `now` turned by hand by `turn` more (a quaternion, as the model stands
+ *  now: the rotate handles on a 3D model on its own card). null: as it
+ *  came. */
+export function freeTurn(now: ModelQuarter | undefined | null, turn: Quat): ModelQuarter | null {
+  let free: Quat | undefined = unit(mul(turn, now?.free ?? [0, 0, 0, 1]))
+  if (Math.abs(free[3]) > 0.999999) free = undefined
+  const q: Quat = now?.q ?? [0, 0, 0, 1]
+  if (!free && q[3] === 1 && !now?.mirror) return null
+  return { q, ...(now?.mirror ? { mirror: true } : {}), ...(free ? { free } : {}) }
+}
+
+/** A turn being made by hand on the 3D model of card or tile `key`, shown
+ *  as it is dragged and kept (freeTurn) when let go: `until` is then the
+ *  stamp of the copy that has it, and whoever still holds an older copy
+ *  shows the turn on that till the new one is in. */
+export const turnPreview: { now: { key: string; q: Quat; until: number } | null } = { now: null }
 
 /** A quarter read from outside (the agent, an old file): made exact, or
  *  null when it is not one. */
@@ -87,7 +111,7 @@ useModelScaleStore.subscribe((s, p) => {
   if (s.quarterOf === p.quarterOf) return
   for (const url of new Set([...Object.keys(s.quarterOf), ...Object.keys(p.quarterOf)])) {
     const a = s.quarterOf[url], b = p.quarterOf[url]
-    if (a === b || (a && b && !!a.mirror === !!b.mirror && a.q.every((v, i) => v === b.q[i]))) continue
+    if (a === b || (a && b && !!a.mirror === !!b.mirror && a.q.every((v, i) => v === b.q[i]) && !a.free === !b.free && (a.free ?? []).every((v, i) => v === b.free![i]))) continue
     stamps.set(url, quarterStamp(url) + 1)
     const fresh = useModelScaleStore.persist?.hasHydrated?.() ?? true
     for (const fn of listeners) { try { fn(url, fresh) } catch (e) { console.warn('[modelQuarter]', e) } }
@@ -114,6 +138,7 @@ export function squareUp(url: string, inst: THREE.Object3D): THREE.Object3D {
   if (!box) { box = computePosedBounds(inst); boxes.set(url, box) }
   const wrap = new THREE.Group(), turned = new THREE.Group()
   turned.quaternion.set(qt.q[0], qt.q[1], qt.q[2], qt.q[3])
+  if (qt.free) turned.quaternion.premultiply(new THREE.Quaternion(qt.free[0], qt.free[1], qt.free[2], qt.free[3]))
   if (qt.mirror) turned.scale.x = -1
   if (!box.isEmpty()) {
     turned.updateMatrix()

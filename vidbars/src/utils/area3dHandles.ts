@@ -16,6 +16,17 @@
 // axes: Move carries them (the up arrow lifts), Rotate turns them about
 // their middle, Scale spreads them from it or draws them in. One point
 // alone turns and sizes its tangent handles (utils/pathEdit).
+//
+// A selected 3D model on its own card or tile, in no 3D set, has a few of
+// the same handles (Brian 2026-12-08: "any model I grab onto, if I'm in a
+// WER move-rotate-scale mode, I should be able to scale it ... those would
+// all be like default offsets"). Move: the up arrow alone, how high it
+// floats over its card (floatOf, as its lift handle). Scale: the middle
+// box alone, its size on its card (what a drag on the 3D model itself
+// writes: sizeOf, or its card's Emphasis or Height). Rotate: the rings, a
+// turn kept with the 3D model's file beside its squaring up
+// (three/modelQuarter `free`), so it shows wherever that file does, the
+// flat pictures of it too.
 
 import { isTilted, useTiltStore, useModelScaleStore, type ScenePlace } from '../store/tiltStore'
 import { useUndoCoordinator } from '../store/undoCoordinator'
@@ -29,6 +40,9 @@ import { holdPoints, moveHeld, turnHeld, sizeHeld, type PointsHeld } from './pat
 import { placeNow, dataKey, sceneOf } from './area3dScene'
 import { handlesLive, flatLiveSelected } from './liveTop'
 import { useManip, MANIP_SIZE_STEP, MANIP_SIZE_MIN, MANIP_SIZE_MAX } from '../store/manipStore'
+import { standOf, dockedHeight, setCardEmphasis, setCardHeight } from './stickDock'
+import { useWorldScale } from './worldScale'
+import { freeTurn, quarterable, quarterStamp, turnPreview } from '../three/modelQuarter'
 
 type Q = [number, number, number, number]
 const mul = (a: Q, b: Q): Q => [
@@ -41,7 +55,37 @@ const mul = (a: Q, b: Q): Q => [
 /** A model as a handle drag found it: where its settings are kept, and
  *  what they were. */
 type Held = { dk: string; q0: Q; k0: number; s0: [number, number, number]; p0: ScenePlace }
-let drag: (ManipHit & Held & { x0: number; y0: number; a0: number; zoom: number; path?: PointsHeld; with: Held[] }) | null = null
+/** A model on its own card, as a handle drag found it: how high it
+ *  floats, its file, and what its size is and how that is written (none:
+ *  held as it is, as with True size on). */
+type Own = { h0: number; url: string | null; size: { k0: number; write: (k: number) => void } | null; turned: Q | null }
+let drag: (ManipHit & Held & { x0: number; y0: number; a0: number; zoom: number; path?: PointsHeld; with: Held[]; mine?: Own }) | null = null
+
+/** What sizes the 3D model of card or tile `key` on its own card, and
+ *  how big it is now: as a drag on the 3D model itself there
+ *  (components/Canvas/tilt/TiltedView). By the world scale, its card's
+ *  Emphasis (held with True size on); docked to a measuring stick, its
+ *  card's Height; else its size on its card. */
+function ownSize(key: string, dk: string): Own['size'] {
+  if (dk.startsWith('card:')) {
+    const id = dk.slice(5), st = standOf(id, key.slice(5))
+    const card = () => useBoardsStore.getState().groups.find(x => x.id === id)
+    if (st.by === 'world') {
+      return useWorldScale.getState().trueSize ? null : { k0: st.emph, write: k => { const c = card(); if (c) setCardEmphasis(c, k) } }
+    }
+    const ft0 = st.by === 'stick' ? dockedHeight(id) ?? dockedHeight(key.slice(5)) : null
+    if (ft0) return { k0: 1, write: k => { const c = card(); if (c) setCardHeight(c, ft0 * k) } }
+  }
+  return {
+    k0: useModelScaleStore.getState().sizeOf[dk] ?? 1,
+    write: k => {
+      const ms = useModelScaleStore.getState()
+      // Placed in a set that still goes by this size: the set keeps it.
+      if (ms.setSizeOf[dk] === undefined && ms.placeOf[dk] && ms.sizeOf[dk] !== undefined) ms.setSetSize(dk, ms.sizeOf[dk])
+      ms.setSize(dk, k)
+    },
+  }
+}
 
 /** The other selected models standing in a 3D set, as they are now: what
  *  is done to the one with the handles is done to each (Brian 2026-11-13:
@@ -120,13 +164,17 @@ function onDown(e: PointerEvent) {
   // Waiting on its card, not yet in the set: it can only be moved (onto it).
   if (!ms.placeOf[dk] && sceneOf(g.key)?.docked && g.part[0] !== 'm') { eatUp = true; return }
   useUndoCoordinator.getState().checkpoint()
+  // On its own card, in no 3D set: its own few handles.
+  const mine: Own | undefined = !g.own ? undefined
+    : { h0: ms.floatOf[dk] ?? 0, url: models.info?.(g.key)?.url ?? null, size: g.part === 's' ? ownSize(g.key, dk) : null, turned: null }
   drag = {
     ...g, dk, x0: e.clientX, y0: e.clientY, a0: Math.atan2(e.clientY - g.c.y, e.clientX - g.c.x),
     q0: (ms.poseOf[dk] as Q | undefined) ?? [0, 0, 0, 1], k0: ms.setSizeOf[dk] ?? ms.sizeOf[dk] ?? 1,
     s0: ms.stretchOf[dk] ?? [1, 1, 1],
     p0: placeNow(g.key) ?? { dx: 0, dy: 0, h: 0 }, zoom: useCanvasStore.getState().zoom,
     // (A camera's focal point is its own.)
-    with: g.part === 'f' ? [] : heldWith(g.key),
+    with: g.part === 'f' || mine ? [] : heldWith(g.key),
+    mine,
   }
   models.manipHot?.(g.key, g.part)
   setCursor(g.part[0] === 'r' ? 'grabbing' : cursorOf(g))
@@ -215,6 +263,27 @@ function onMove(e: PointerEvent) {
     if (a) { ms.setPose(d.dk, a.q); ms.setLens(d.dk, { focus: a.focus }) }
     return
   }
+  if (d.mine) {
+    const o = d.mine
+    if (p === 'my') {
+      // Straight up and down: how high it floats over its card.
+      const v = moveVec(d, mx, my, k)
+      if (!v) return
+      const h = Math.max(0, o.h0 + v[1])
+      ms.setFloat(d.dk, h > 0.01 ? Math.round(h * 100) / 100 : null)
+    } else if (p === 's') {
+      // Right or up grows it, left or down shrinks it: twice as big per 120 px.
+      o.size?.write(Math.min(8, Math.max(0.1, o.size.k0 * 2 ** ((mx - my) / 120))))
+    } else if (p[0] === 'r' && quarterable(o.url)) {
+      // Turned as it stands now: shown as it goes, kept when let go.
+      const ax = d.axis!
+      const th = turnOf(d, e)
+      const sn = Math.sin(th / 2)
+      o.turned = [ax[0] * sn, ax[1] * sn, ax[2] * sn, Math.cos(th / 2)]
+      turnPreview.now = { key: d.key, q: o.turned, until: Infinity }
+    }
+    return
+  }
   if (p[0] === 'm') {
     const v = moveVec(d, mx, my, k)
     if (!v) return
@@ -277,7 +346,15 @@ function onUp(e: PointerEvent) {
   // Moved back onto its own card (Brian 2026-11-10): out of the set, on
   // its card again, turning, as before it was put there.
   // (Let go with the pointer over that card, as it is seen.)
-  if (!drag.path && drag.part[0] === 'm' && useModelScaleStore.getState().placeOf[drag.dk]) {
+  // A turn made on its own card: kept with the 3D model's file, on top of
+  // how it is squared up. The copy in the hand shows it till the new one
+  // is in.
+  if (drag.mine?.turned && quarterable(drag.mine.url)) {
+    const url = drag.mine.url, ms = useModelScaleStore.getState()
+    ms.setQuarter(url, freeTurn(ms.quarterOf[url], drag.mine.turned))
+    turnPreview.now = { key: drag.key, q: drag.mine.turned, until: quarterStamp(url) }
+  }
+  if (!drag.path && !drag.mine && drag.part[0] === 'm' && useModelScaleStore.getState().placeOf[drag.dk]) {
     const id = drag.key.slice(drag.key.indexOf(':') + 1)
     const el = document.querySelector(drag.key.startsWith('node:') ? `[data-freenode][data-id="${id}"]` : `[data-group-card][data-id="${id}"]`)
     const r = el?.getBoundingClientRect()

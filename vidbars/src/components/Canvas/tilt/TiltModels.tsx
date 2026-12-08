@@ -36,6 +36,7 @@ import { lookFor, runLook } from '../../../utils/cameraLook'
 import { sceneOf, sceneSpot, standsIn, dataKey, cardBox, frontShowing, modelOfCard, stoodModelCard } from '../../../utils/area3dScene'
 import { rideSpots, rideRuns, useRideClock, useRideOverride, riderOf } from '../../../utils/pathRide'
 import { useUndoCoordinator } from '../../../store/undoCoordinator'
+import { turnPreview } from '../../../three/modelQuarter'
 import { useManip } from '../../../store/manipStore'
 import { flatLive, liveKeys } from '../../../utils/liveTop'
 /** The notes store as it stands (read each frame without a hook). */
@@ -482,6 +483,8 @@ const frameState = (): TiltFrameState => {
     manip: useManip.getState(),
     placed,
     canPlace: key => !key.startsWith('mini:') && !!sceneOf(key),
+    ownHandles: key => (key.startsWith('card:') || key.startsWith('node:')) && !through,
+    turnPreview: key => turnPreview.now?.key === key ? turnPreview.now : undefined,
     slabs: tilted3d() ? collectSlabs(fadeShown()) : (dropLifts(), []),
     art: tilted3d() ? lastArt : [],
     fade: fadeShown(),
