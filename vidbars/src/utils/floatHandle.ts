@@ -4,7 +4,10 @@
 // to a soft mark on its card. Drag the dot up or down: the model floats
 // up off its card or sinks back (tiltStore floatOf, canvas units, kept
 // and undoable). The mark shrinks and softens as it lifts. Double-click
-// the dot: back sitting on its card. Nothing shows until hovered. Models
+// the dot: back sitting on its card. Nothing shows until hovered. With
+// several selected and one of them in hand, each of the others goes as
+// far, and comes back with it (Brian 2026-12-09: "If I'm adjusting one,
+// they're all moving. Because I've got them all selected"). Models
 // in a 3D scene have the manipulator instead (utils/area3dHandles).
 // In the 3D models' side view (utils/peek `side`, Brian 2026-11-23) the
 // same handle sets how far off its card the 3D model is in that view
@@ -21,6 +24,7 @@ import { models, modelKey, soloFloat, setSoloFloat } from '../components/Canvas/
 import { standsIn, dataKey } from './area3dScene'
 import { usePeek } from './peek'
 import { overQuarterRow } from './quarterHandle'
+import { liftedWith, type Lifted } from './area3dHandles'
 
 /** The dot's radius, and how near a press counts as on it (px). */
 const DOT_R = 6
@@ -38,7 +42,7 @@ let shown: string | null = null
 let linger = 0
 let cursor: Pt | null = null
 let hot = false
-let drag: { key: string; dk: string; x0: number; y0: number; h0: number; up: Pt; moved: boolean; side: boolean } | null = null
+let drag: { key: string; dk: string; x0: number; y0: number; h0: number; up: Pt; moved: boolean; side: boolean; with: Lifted[] } | null = null
 let lastPress: { key: string; t: number } | null = null
 let eatClick = false
 let raf = 0
@@ -59,6 +63,9 @@ const floatOfKey = (key: string, dk: string) => soloFloat(key) ?? useModelScaleS
 const setFloatOf = (key: string, dk: string, h: number | null) => {
   if (soloFloat(key) !== null) setSoloFloat(key, h); else useModelScaleStore.getState().setFloat(dk, h)
 }
+/** The other selected 3D models that go with `key`'s lift: none for a
+ *  section's own. */
+const mates = (key: string): Lifted[] => (soloFloat(key) !== null ? [] : liftedWith(key))
 const live = () => isTilted(useTiltStore.getState()) && !useManip.getState().through && !!models.floatSpot
 const sideOn = () => usePeek.getState().side
 
@@ -168,9 +175,16 @@ function onDown(e: PointerEvent) {
   // Double-click: back sitting on its card.
   if (lastPress && lastPress.key === shown && now - lastPress.t < DOUBLE_MS) {
     lastPress = null
+    // (The other selected ones with it.)
+    const all = [{ key: shown, dk }, ...mates(shown)]
+    const ms = useModelScaleStore.getState()
     if (sideOn()) {
-      if (useModelScaleStore.getState().sideFloatOf[dk] !== undefined) { useUndoCoordinator.getState().checkpoint(); useModelScaleStore.getState().setSideFloat(dk, null) }
-    } else if (floatOfKey(shown, dk)) { useUndoCoordinator.getState().checkpoint(); setFloatOf(shown, dk, null) }
+      const off = all.filter(a => ms.sideFloatOf[a.dk] !== undefined)
+      if (off.length) { useUndoCoordinator.getState().checkpoint(); for (const a of off) ms.setSideFloat(a.dk, null) }
+    } else {
+      const up = all.filter(a => floatOfKey(a.key, a.dk))
+      if (up.length) { useUndoCoordinator.getState().checkpoint(); for (const a of up) setFloatOf(a.key, a.dk, null) }
+    }
     return
   }
   lastPress = { key: shown, t: now }
@@ -183,7 +197,15 @@ function onDown(e: PointerEvent) {
   const upLen = Math.hypot(s.up.x, s.up.y)
   const side = sideOn()
   const h0 = side ? (upLen > 1e-6 ? Math.hypot(s.foot.x - s.ground.x, s.foot.y - s.ground.y) / upLen / z : 0) : floatOfKey(shown, dk)
-  drag = { key: shown, dk, x0: e.clientX, y0: e.clientY, h0, up, moved: false, side }
+  // The other selected ones, each from where it is now (in the side view,
+  // as far off its own card as it shows).
+  const others = mates(shown).map(m => {
+    if (!side) return m
+    const t = models.floatSpot!(m.key)
+    const tl = t ? Math.hypot(t.up.x, t.up.y) : 0
+    return { ...m, h0: t && tl > 1e-6 ? Math.hypot(t.foot.x - t.ground.x, t.foot.y - t.ground.y) / tl / z : useModelScaleStore.getState().sideFloatOf[m.dk] ?? 0 }
+  })
+  drag = { key: shown, dk, x0: e.clientX, y0: e.clientY, h0, up, moved: false, side, with: others }
   wake()
 }
 
@@ -201,9 +223,12 @@ function onMove(e: PointerEvent) {
   }
   // Along the stem: the model follows the cursor up or down.
   const u = drag.up
-  const h = Math.max(0, drag.h0 + (mx * u.x + my * u.y) / (u.x * u.x + u.y * u.y))
-  if (drag.side) useModelScaleStore.getState().setSideFloat(drag.dk, Math.round(h * 100) / 100)
-  else setFloatOf(drag.key, drag.dk, h > 0.01 ? Math.round(h * 100) / 100 : null)
+  const by = (mx * u.x + my * u.y) / (u.x * u.x + u.y * u.y)
+  for (const l of [drag, ...drag.with]) {
+    const h = Math.max(0, l.h0 + by)
+    if (drag.side) useModelScaleStore.getState().setSideFloat(l.dk, Math.round(h * 100) / 100)
+    else setFloatOf(l.key, l.dk, h > 0.01 ? Math.round(h * 100) / 100 : null)
+  }
 }
 
 function onUp(e: PointerEvent) {

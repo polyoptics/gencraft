@@ -58,7 +58,7 @@ type Held = { dk: string; q0: Q; k0: number; s0: [number, number, number]; p0: S
 /** A model on its own card, as a handle drag found it: how high it
  *  floats, its file, and what its size is and how that is written (none:
  *  held as it is, as with True size on). */
-type Own = { h0: number; url: string | null; size: { k0: number; write: (k: number) => void; plain?: boolean } | null; turned: Q | null; stretched: [number, number, number] | null }
+type Own = { h0: number; lift: Lifted[]; url: string | null; size: { k0: number; write: (k: number) => void; plain?: boolean } | null; turned: Q | null; stretched: [number, number, number] | null }
 let drag: (ManipHit & Held & { x0: number; y0: number; a0: number; zoom: number; path?: PointsHeld; with: Held[]; mine?: Own }) | null = null
 
 /** What sizes the 3D model of card or tile `key` on its own card, and
@@ -109,6 +109,30 @@ function heldWith(key: string): Held[] {
       dk, q0: (ms.poseOf[dk] as Q | undefined) ?? [0, 0, 0, 1], k0: ms.setSizeOf[dk] ?? ms.sizeOf[dk] ?? 1,
       s0: ms.stretchOf[dk] ?? [1, 1, 1], p0: ms.placeOf[dk],
     })
+  }
+  return out
+}
+/** A 3D model on its own card lifted along with the one in hand: where
+ *  its float is kept, and what it was. */
+export type Lifted = { key: string; dk: string; h0: number }
+/** The other selected 3D models on their own cards or tiles, when the one
+ *  in hand (`key`) is selected too: lifting it lifts each as far (Brian
+ *  2026-12-09: "If I'm adjusting one, they're all moving. Because I've got
+ *  them all selected"). Not one standing in a 3D set (that has its own
+ *  handles), and none when the one in hand is not of the selection. */
+export function liftedWith(key: string): Lifted[] {
+  const fs = useFreeNodeStore.getState(), bs = useBoardsStore.getState(), ms = useModelScaleStore.getState()
+  const keys = [
+    ...fs.selectedIds.filter(id => fs.nodes[id]?.type === 'model' && !fs.nodes[id].pin).map(id => `node:${id}`),
+    ...bs.selectedGroupIds.filter(id => !!cardModel(id)).map(id => `card:${id}`),
+  ]
+  const mine = dataKey(key)
+  if (!keys.some(k => k === key || dataKey(k) === mine)) return []
+  const out: Lifted[] = []
+  for (const k of keys) {
+    const dk = dataKey(k)
+    if (dk === mine || out.some(h => h.dk === dk) || standsIn(k)) continue
+    out.push({ key: k, dk, h0: ms.floatOf[dk] ?? 0 })
   }
   return out
 }
@@ -212,7 +236,7 @@ function onDown(e: PointerEvent) {
   useUndoCoordinator.getState().checkpoint()
   // On its own card, in no 3D set: its own few handles.
   const mine: Own | undefined = !g.own ? undefined
-    : { h0: ms.floatOf[dk] ?? 0, url: models.info?.(g.key)?.url ?? null, size: g.part[0] === 's' ? ownSize(g.key, dk) : null, turned: null, stretched: null }
+    : { h0: ms.floatOf[dk] ?? 0, lift: g.part === 'my' ? liftedWith(g.key) : [], url: models.info?.(g.key)?.url ?? null, size: g.part[0] === 's' ? ownSize(g.key, dk) : null, turned: null, stretched: null }
   drag = {
     ...g, dk, x0: e.clientX, y0: e.clientY, a0: Math.atan2(e.clientY - g.c.y, e.clientX - g.c.x),
     q0: (ms.poseOf[dk] as Q | undefined) ?? [0, 0, 0, 1], k0: ms.setSizeOf[dk] ?? ms.sizeOf[dk] ?? 1,
@@ -315,8 +339,11 @@ function onMove(e: PointerEvent) {
       // Straight up and down: how high it floats over its card.
       const v = moveVec(d, mx, my, k)
       if (!v) return
-      const h = Math.max(0, o.h0 + v[1])
-      ms.setFloat(d.dk, h > 0.01 ? Math.round(h * 100) / 100 : null)
+      // (The other selected ones as far, each from where it was.)
+      for (const l of [{ dk: d.dk, h0: o.h0 }, ...o.lift]) {
+        const h = Math.max(0, l.h0 + v[1])
+        ms.setFloat(l.dk, h > 0.01 ? Math.round(h * 100) / 100 : null)
+      }
     } else if (p === 's') {
       // Right or up grows it, left or down shrinks it: twice as big per 120 px.
       o.size?.write(Math.min(8, Math.max(0.1, o.size.k0 * 2 ** ((mx - my) / 120))))
