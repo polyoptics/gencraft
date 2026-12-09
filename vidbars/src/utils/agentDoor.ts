@@ -42,6 +42,8 @@ import { useUndoCoordinator } from '../store/undoCoordinator'
 import { canvasObstacleGroups, cardVisualRect, cardsTouch, expandWithNestedMembers, isHiddenDeckMember } from '../hooks/useCardDecks'
 import { addMediaToGridCard, cardFaceSize, createMediaCard, createTextCard, extractBlockToCard, faceBlocks, gridOrder, isGridCard, layoutCardGrid, mergeCardsInto, moveBlockToCard } from './cardGrid'
 import { linkedHeight, makeLinkedCard, masterOf } from './linkedCards'
+import { faceStyleOf, type FaceStyle } from './faceStyle'
+import { rowOf } from './primaryCard'
 import { bakeStoryline, chartArea, chartOfStoryline, chartOutOf, eraseChart, matchChart, pasteChart, recallChart } from './chartCard'
 import type { ChartData } from './chartData'
 import { cardOrigins } from '../components/Canvas/StorylineLayer'
@@ -205,6 +207,7 @@ function describe(g: ProjectGroup, groups: ProjectGroup[], boards: Record<string
     ...(g.cardWidthOverride != null || g.cardHeightOverride != null ? { size: { ...(g.cardWidthOverride != null ? { w: Math.round(g.cardWidthOverride) } : {}), ...(g.cardHeightOverride != null ? { h: Math.round(g.cardHeightOverride) } : {}) } } : {}),
     ...(g.cardTextStyle ? { textStyle: g.cardTextStyle } : {}),
     ...(g.cardHeaderTextStyle ? { headerStyle: g.cardHeaderTextStyle } : {}),
+    ...(g.textSplitRatio != null ? { split: g.textSplitRatio } : {}),
     ...(g.cardHeroImage && !stepped ? { facePicture: 'its own' } : {}),
     details: (g.details ?? []).map(d => {
       const shown = detailShown(groups, d)
@@ -640,6 +643,7 @@ async function editCards(args: Json): Promise<Json> {
     }
     if (c.textStyle != null) styleGiven(c.textStyle as Json)
     if (c.headerStyle != null) styleGiven(c.headerStyle as Json)
+    if (c.split != null && (num(c.split) == null || num(c.split)! < 0.05 || num(c.split)! > 0.95)) throw new Error('split is the header\'s share of the face, from 0.05 to 0.95 (0.5 is half and half).')
     const pic = c.picture as Json | null | undefined
     if (pic && !(String(pic.url ?? '').startsWith('/api/file?') || String(pic.url ?? '').startsWith('/uploads/'))) throw new Error('picture: give a url or a file.')
     if (pic && pic.type !== 'image') throw new Error('A face picture is a picture.')
@@ -672,6 +676,7 @@ async function editCards(args: Json): Promise<Json> {
     }
     if (c.textStyle != null) bs.setGroupCardTextStyle(id, { ...DEFAULT_BODY_STYLE, ...g0.cardTextStyle, ...styleGiven(c.textStyle as Json) })
     if (c.headerStyle != null) bs.setGroupCardHeaderTextStyle(id, { ...DEFAULT_HEADER_STYLE, ...g0.cardHeaderTextStyle, ...styleGiven(c.headerStyle as Json) })
+    if (c.split != null) bs.setGroupTextSplitRatio(id, num(c.split)!)
     const given = (Array.isArray(c.details) ? c.details as Json[] : [])
       .map(d => ({ name: String(d.name ?? '').trim(), value: d.value == null ? null : String(d.value) }))
       .filter(d => d.name)
@@ -688,6 +693,58 @@ async function editCards(args: Json): Promise<Json> {
     }
   }
   return { edited: cards.length, cardIds: cards.map(g => g.id), note: 'One undo (Ctrl+Z) takes the edit back.' }
+}
+
+/** Copy style / Paste style, as on a card's right-click (utils/faceStyle):
+ *  the face of `from` (header and text with its own name as {Name}, how
+ *  each is set, the split) onto other cards. A deck named by its front
+ *  card (closed) or its primary card (open) gives every card in it, cards
+ *  of decks inside it too. `parts` pastes only some of it. One undo. */
+const STYLE_PARTS = ['header', 'text', 'headerStyle', 'textStyle', 'split'] as const
+async function pasteStyle(args: Json): Promise<Json> {
+  const from = cardsNamed([String(args.from ?? '')])[0]
+  const onto = idsOf(args.onto)
+  cardsNamed(onto)
+  const parts = args.parts == null ? null : (Array.isArray(args.parts) ? args.parts as unknown[] : []).map(String)
+  if (parts) {
+    const bad = parts.find(x => !(STYLE_PARTS as readonly string[]).includes(x))
+    if (bad != null || !parts.length) throw new Error(`parts is one or more of: ${STYLE_PARTS.join(', ')}.`)
+  }
+  const whole = args.wholeDecks !== false
+  const groups = useBoardsStore.getState().groups
+  const named = whole
+    ? onto.flatMap(id => { const r = rowOf(id); return r && r.length >= 2 && r[0] === id ? r : [id] })
+    : onto
+  const ids = [...new Set(whole ? expandWithNestedMembers([...new Set(named)], groups) : named)]
+    .filter(id => groups.some(g => g.id === id))
+  if (!ids.length) throw new Error('No cards to paste onto.')
+  const style = faceStyleOf(from)
+  const targets = ids.map(id => groups.find(g => g.id === id)!)
+  await agentGlide(say(args, `Copying the style of ${from.name}`), agentSpotOfCard(from.id))
+  await agentGlide(say(args, `Pasting it onto ${names(targets)}`), agentSpotOfCard(onto[0]))
+  useUndoCoordinator.getState().checkpoint()
+  const bs = useBoardsStore.getState()
+  if (!parts) bs.pasteFaceStyle(ids, style)
+  else {
+    const has = (k: typeof STYLE_PARTS[number]) => parts.includes(k)
+    for (const g of targets) {
+      const mine: FaceStyle = {
+        header: has('header') ? style.header : g.cardHeaderText ?? '',
+        body: has('text') ? style.body : g.cardText ?? '',
+        headerStyle: has('headerStyle') ? style.headerStyle : g.cardHeaderTextStyle,
+        bodyStyle: has('textStyle') ? style.bodyStyle : g.cardTextStyle,
+        split: has('split') ? style.split : g.textSplitRatio,
+      }
+      useBoardsStore.getState().pasteFaceStyle([g.id], mine)
+    }
+  }
+  return {
+    from: { id: from.id, name: from.name },
+    pasted: ids.length, cardIds: ids,
+    style: { header: style.header, text: style.body, ...(style.headerStyle ? { headerStyle: style.headerStyle } : {}), ...(style.bodyStyle ? { textStyle: style.bodyStyle } : {}), ...(style.split != null ? { split: style.split } : {}) },
+    ...(parts ? { parts } : {}),
+    note: 'Each card shows its own {Name} and details in the pasted text. One undo (Ctrl+Z) takes it back.',
+  }
 }
 
 /** Move cards into one touching row (an open deck), in the order given, and
@@ -3269,7 +3326,7 @@ const OPS: Record<string, (args: Json) => Json | Promise<Json>> = { list: listCa
   viewRead: readView, viewMove: moveView,
   cabinetRead: readCabinet, cabinetEdit: editCabinet,
   chartRead: readChart, chartLike: layChartLike, chartCard: chartCardDo, replace: replaceInCharts, members: editMembers,
-  blocksEdit: editBlocks, copy: copyCards, boardRead: readBoard, boardEdit: editBoard,
+  blocksEdit: editBlocks, copy: copyCards, style: pasteStyle, boardRead: readBoard, boardEdit: editBoard,
   poolRead: readPool,
   promptsRead: readPrompts, promptsEdit: editPrompts,
   stripRead: readStrip, stripEdit: editStrip, stripRun: runStrip,
