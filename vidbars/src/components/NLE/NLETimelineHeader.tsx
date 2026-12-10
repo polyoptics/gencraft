@@ -599,10 +599,15 @@ const NLETimelineHeaderInner: React.FC<Props> = ({ groupId, rightInset = 0, left
         const row = rowOf(groupId)
         const own = !(row && row[0] === groupId) && mode.kind === 'deckPreview' && row
           ? row.filter(id => bs.groups.find(g => g.id === id)?.deckHome === groupId) : []
-        // A closed deck: its own cards, whatever it lies against.
+        // A closed deck: its own cards, whatever it lies against. But the
+        // primary of an open deck locks that whole deck, the cards its face
+        // double-click closes, a closed deck itself or not (Brian
+        // 2026-12-10: "Blistah moves away on his own, and the three other
+        // cards are left behind").
         const me = bs.groups.find(g => g.id === groupId)
-        const closedDeck = isShut(me) && putAwayUnder(groupId, bs.groups).length > 0
-        const ids = expandWithNestedMembers(closedDeck ? [groupId] : row && row[0] === groupId ? row : own.length >= 2 ? own : [groupId], bs.groups)
+        const rowFront = !!row && row.length > 1 && row[0] === groupId
+        const closedDeck = !rowFront && isShut(me) && putAwayUnder(groupId, bs.groups).length > 0
+        const ids = expandWithNestedMembers(closedDeck ? [groupId] : rowFront ? row! : own.length >= 2 ? own : [groupId], bs.groups)
         if (ids.length < 2) return
         bs.setDeckKeep(groupId, ids)
       }}

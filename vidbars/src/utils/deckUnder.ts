@@ -44,8 +44,14 @@ export function startDeckUnder(): () => void {
         }
       }
       // What lies where its cards opened, and was in sight there before.
+      // The deck they opened from is their deck, never under them: a front
+      // card that is a deck itself stays closed as its deck opens round it
+      // (boardsStore setDeckState, deckInside), so it is not one of the
+      // opened, and was marked under its own cards: the next close left
+      // them behind (Brian 2026-12-10).
+      const fronts = new Set(opened.map(g => was.get(g.id)?.deckAnchorId).filter((id): id is string => !!id))
       const under = s.groups.filter(g => {
-        if (openedIds.has(g.id) || row.has(g.id) || g.pin || isHiddenDeckMember(g)) return false
+        if (openedIds.has(g.id) || row.has(g.id) || fronts.has(g.id) || g.pin || isHiddenDeckMember(g)) return false
         const w = was.get(g.id)
         if (!w || isHiddenDeckMember(w)) return false
         return opened.some(o => cardsTouch(g, o, s.boards, zoom))
