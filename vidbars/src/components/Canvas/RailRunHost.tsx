@@ -37,6 +37,9 @@ const DEBOUNCE_MS = 120
 const RETRY_MS = 4000
 const RETRIES = 3
 
+/** Long edge of the picture kept after each card (the MADE pictures). */
+const MADE_SIDE = 480
+
 export function RailRunHost(): null {
   useEffect(() => {
     let dead = false
@@ -92,7 +95,7 @@ export function RailRunHost(): null {
           const frame = subject?.kind === 'source' && subject.video ? clipStill(subject, useStillAt.getState().at[mkey] ?? 0) : Promise.resolve(null)
           void frame.then(url => {
             const items = url && subject?.kind === 'source' ? [{ ...subject, url }, ...combo.items.slice(1)] : combo.items
-            return unreadable(items).then(why => why ? noResult(why) : runChain(items, FX_REF_SIDE, false, { live: true }))
+            return unreadable(items).then(why => why ? noResult(why) : runChain(items, FX_REF_SIDE, MADE_SIDE, { live: true }))
           })
             // A run that throws is a result too, or `running` never clears.
             .catch(err => noResult(String((err as Error)?.message ?? err)))
@@ -101,6 +104,8 @@ export function RailRunHost(): null {
               const out = r.outputs[0]
               store().setPreview(railId, {
                 canvas: out?.canvas ?? null,
+                // Kept when a run gives none (an error), so the pictures do not blank.
+                ...(r.stepPreviews.size ? { steps: r.stepPreviews } : null),
                 error: out ? undefined : r.error ?? 'Nothing came out',
                 running: false,
               })
