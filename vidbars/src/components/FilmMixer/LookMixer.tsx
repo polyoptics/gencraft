@@ -8,7 +8,7 @@ import { CanvasMirror } from '../UI/CanvasMirror'
 import { EFFECTS, effectParams, knownKind, type ParamDef } from '../../utils/fx/effects'
 import { runChain, type ChainItem } from '../../utils/fx/chain'
 import { useAuxStore } from '../../utils/fx/aiEffects'
-import { MOTION_SIDE, clipStill, motionAttach, motionDrop, motionPlay, motionRest, motionSeek, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
+import { MOTION_SIDE, clipStill, motionAttach, motionPlay, motionRest, motionSeek, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
 import { makeClip } from '../../utils/fx/clipRun'
 import { saveCanvasImage } from '../../utils/saveImage'
 import { diskFileUrl } from '../../utils/diskUrl'
@@ -152,9 +152,10 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     const docked = new Map(clips.map(c => [keyOf(nodeId, c), c]))
     for (const k of Object.keys(engines)) {
       if (!k.startsWith(`mix:${nodeId}:`) || k === curKey) continue
+      // A shot that came off the tool keeps what was drawn (a deck lifted by
+      // mistake and set back is as it was); only its look is no longer followed.
       const c = docked.get(k)
-      if (!c) motionDrop(k)
-      else motionAttach(k, itemsFor(c))
+      if (c) motionAttach(k, itemsFor(c))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clips, shots, styles])

@@ -15,7 +15,7 @@ import { useFreeNodeStore, type FreeNodeData } from '../store/freeNodeStore'
 import { useUndoCoordinator } from '../store/undoCoordinator'
 import { cardVisualRect, isHiddenDeckMember } from '../hooks/useCardDecks'
 import type { ChainItem } from './fx/chain'
-import type { DockedClip } from './filmShots'
+import { docked, type DockedClip } from './filmShots'
 import { newStyleCard, setStyleItems, styleOf, tweakedItems, type StyleTweaks } from './styleCard'
 import { motionAttach, motionDrawAll, useClipMotion } from './fx/clipMotion'
 
@@ -27,7 +27,7 @@ const checkpoint = () => useUndoCoordinator.getState().checkpoint()
 export function writeMix(nodeId: string, fn: (s: MixShots) => MixShots): void {
   const node = useFreeNodeStore.getState().nodes[nodeId]
   if (!node) return
-  useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: { shots: fn({ ...(node.lookMix?.shots ?? {}) }) } })
+  useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: { ...node.lookMix, shots: fn({ ...(node.lookMix?.shots ?? {}) }) } })
 }
 
 /** The look a shot wears: the one given to it, else the first docked. */
@@ -207,6 +207,14 @@ export function shotItems(nodeId: string, c: DockedClip, styles: ProjectGroup[])
 /** Draw these moving shots' frames ahead through their looks (keys null: all
  *  docked), in the order given, one after another; off stops it. */
 export function drawAhead(nodeId: string, clips: DockedClip[], styles: ProjectGroup[], keys: string[] | null, on: boolean): void {
+  // All of them: remembered on the tool, so it is taken up again after the
+  // app reloads (what the drawing tool drew is kept on disk; the frames it
+  // was put together into are not).
+  const movers = clips.filter(shotMoves)
+  if (!keys || movers.every(c => keys.includes(c.key))) {
+    const node = useFreeNodeStore.getState().nodes[nodeId]
+    if (node && !!node.lookMix?.drawAll !== on) useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: { ...node.lookMix, shots: node.lookMix?.shots ?? {}, drawAll: on } })
+  }
   for (const c of clips) {
     if (!shotMoves(c) || (keys && !keys.includes(c.key))) continue
     const k = mixKey(nodeId, c)
@@ -229,3 +237,18 @@ export function drawnState(nodeId: string, clips: DockedClip[]): Record<string, 
 export function shotSeconds(c: DockedClip): number | null {
   return c.kind === 'video' ? (Number.isFinite(c.out) ? Math.max(0, c.out - c.in) : null) : c.out
 }
+
+/** Take up drawing ahead where a reload left it, and keep it going as shots
+ *  are docked: every Film Look tool that was asked to draw all its shots. */
+function resumeDrawAhead(): void {
+  const { groups, boards } = useBoardsStore.getState()
+  for (const node of Object.values(useFreeNodeStore.getState().nodes)) {
+    if (node.type !== 'filmMixer' || !node.lookMix?.drawAll) continue
+    const d = docked(node, groups, boards)
+    if (!d.clips.length || !d.styles.length) continue
+    const by = useClipMotion.getState().byKey
+    const waiting = d.clips.filter(c => shotMoves(c) && !by[mixKey(node.id, c)]?.drawAll && !by[mixKey(node.id, c)]?.error)
+    if (waiting.length) drawAhead(node.id, d.clips, d.styles, waiting.map(c => c.key), true)
+  }
+}
+if (typeof window !== 'undefined') window.setInterval(() => { try { resumeDrawAhead() } catch { /* the stores are not up yet */ } }, 5000)
