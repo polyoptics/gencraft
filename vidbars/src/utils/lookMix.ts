@@ -13,7 +13,7 @@ import { useBoardsStore, type ProjectGroup } from '../store/boardsStore'
 import { useCanvasStore } from '../store/canvasStore'
 import { useFreeNodeStore, type FreeNodeData } from '../store/freeNodeStore'
 import { useUndoCoordinator } from '../store/undoCoordinator'
-import { cardVisualRect } from '../hooks/useCardDecks'
+import { cardVisualRect, isHiddenDeckMember } from '../hooks/useCardDecks'
 import type { ChainItem } from './fx/chain'
 import type { DockedClip } from './filmShots'
 import { newStyleCard, setStyleItems, styleOf, tweakedItems, type StyleTweaks } from './styleCard'
@@ -102,9 +102,12 @@ export function saveShotToStyle(nodeId: string, key: string, styles: ProjectGrou
 /** A shot's settings as a NEW look: a Style card of its own, set down
  *  touching the look it came from (so it is docked with it), worn by
  *  `wearers` (the shot itself when left out). The look it came from is not
- *  changed. One undo. Resolves the new card's id, or why not. */
+ *  changed, and neither is what any other shot wears: `docked` (every shot
+ *  of the mixer) keeps the look it has now, also the shots that only wore
+ *  the first look because none was given to them. One undo. Resolves the
+ *  new card's id, or why not. */
 export async function saveShotAsNewLook(nodeId: string, key: string, styles: ProjectGroup[],
-  opts: { name?: string; face?: string | null; wearers?: Iterable<string> } = {}): Promise<{ id: string } | { error: string }> {
+  opts: { name?: string; face?: string | null; wearers?: Iterable<string>; docked?: Iterable<string> } = {}): Promise<{ id: string } | { error: string }> {
   const shots = useFreeNodeStore.getState().nodes[nodeId]?.lookMix?.shots ?? {}
   const card = lookFor(shots, styles, key)
   const look = styleOf(card ?? undefined)
@@ -113,32 +116,49 @@ export async function saveShotAsNewLook(nodeId: string, key: string, styles: Pro
   let name = (opts.name ?? '').trim()
   if (!name) { let n = 2; do name = `${card.name} ${n++}`; while (taken.has(name)) }
   checkpoint()
-  const made = await newStyleCard({ name, items: tweakedItems(look.items, shots[key]?.tweaks), from: look.from, face: opts.face ?? null, at: besideCard(card) })
+  // What every shot wears now, by name: a new card can land first in the
+  // deck's reading order, and "the first look" must not move with it.
+  const worn = new Map([...(opts.docked ?? [])].map(k => [k, lookFor(shots, styles, k)?.id] as const))
+  const spot = besideCard(card)
+  const made = await newStyleCard({ name, items: tweakedItems(look.items, shots[key]?.tweaks), from: look.from, face: opts.face ?? null, at: spot.mid })
   if ('error' in made) return made
+  // Flush against its neighbour, top edges level: where it was measured to go.
+  const bs = useBoardsStore.getState()
+  const g = bs.groups.find(x => x.id === made.id)
+  const r = g && cardVisualRect(g, bs.boards, useCanvasStore.getState().zoom)?.rect
+  if (g && r) bs.setGroupPosBatch([{ groupId: g.id, originX: g.originX + spot.left - r.left, originY: g.originY + spot.top - r.top }])
   const wear = new Set(opts.wearers ?? [key])
   wear.add(key)
-  writeMix(nodeId, s => { for (const k of wear) s[k] = { style: made.id, tweaks: {} }; return s })
+  writeMix(nodeId, s => {
+    for (const [k, id] of worn) if (id && !s[k]?.style) s[k] = { ...s[k], style: id }
+    for (const k of wear) s[k] = { style: made.id, tweaks: {} }
+    return s
+  })
   return made
 }
 
-/** A spot touching the right of `card`'s row, past whatever already lies
- *  there, for a card of the size cards are made at now: its centre. */
-function besideCard(card: ProjectGroup): { cx: number; cy: number } {
+/** A spot touching the right of `card`, past whatever already lies there
+ *  (cards shut inside a closed deck lie under its front card, and do not
+ *  count), for a card of its size: its left and top, and its middle. */
+function besideCard(card: ProjectGroup): { left: number; top: number; mid: { cx: number; cy: number } } {
   const bs = useBoardsStore.getState()
   const zoom = useCanvasStore.getState().zoom
   const r = cardVisualRect(card, bs.boards, zoom)?.rect
-  if (!r) return { cx: card.originX, cy: card.originY }
+  if (!r) return { left: card.originX, top: card.originY, mid: { cx: card.originX, cy: card.originY } }
   const w = r.right - r.left
-  const rects = bs.groups.filter(g => !g.pin && g.id !== card.id)
+  const rects = bs.groups.filter(g => !g.pin && g.id !== card.id && !isHiddenDeckMember(g))
     .map(g => cardVisualRect(g, bs.boards, zoom)?.rect).filter((x): x is NonNullable<typeof x> => !!x)
     .filter(o => o.bottom > r.top + 1 && o.top < r.bottom - 1)
-  let left = r.right
+  let left = r.right + GAP
   for (let moved = true; moved;) {
     moved = false
-    for (const o of rects) if (o.right > left + 1 && o.left < left + w) { left = o.right; moved = true }
+    for (const o of rects) if (o.right > left - GAP + 1 && o.left < left + w) { left = o.right + GAP; moved = true }
   }
-  return { cx: left + w / 2, cy: (r.top + r.bottom) / 2 }
+  return { left, top: r.top, mid: { cx: left + w / 2, cy: (r.top + r.bottom) / 2 } }
 }
+
+/** The gap touching cards are set at (utils/agentDoor TOUCH_GAP). */
+const GAP = 8
 
 // ── The mixer's window, for what only it can do ─────────────────────────
 

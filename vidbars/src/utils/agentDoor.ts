@@ -2726,7 +2726,7 @@ async function editMixer(args: Json): Promise<Json> {
     if (typeof save.as === 'string') {
       // The new look's face: the mixer's picture, when it shows that shot.
       const face = hands && hands.showing().key === saveKey ? hands.face() : null
-      const r = await saveShotAsNewLook(id, saveKey, m0.styles, { name: save.as, face, wearers: saveWear })
+      const r = await saveShotAsNewLook(id, saveKey, m0.styles, { name: save.as, face, wearers: saveWear, docked: m0.clips.map(c => c.key) })
       if ('error' in r) throw new Error(r.error)
       saved = { newLook: { cardId: r.id, name: useBoardsStore.getState().groups.find(g => g.id === r.id)?.name } }
     } else {

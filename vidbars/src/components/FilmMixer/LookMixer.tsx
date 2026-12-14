@@ -182,7 +182,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const saveAsNew = () => {
     if (!clip || !current) return
     // Named after the look it came from ("Film look 2"); the card is renamed like any card.
-    void saveShotAsNewLook(nodeId, clip.key, styles, { face: faceNow(), wearers: selected })
+    void saveShotAsNewLook(nodeId, clip.key, styles, { face: faceNow(), wearers: selected, docked: clips.map(c => c.key) })
   }
 
   // ── Selecting shots ──
