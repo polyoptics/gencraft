@@ -17,6 +17,7 @@ import { cardVisualRect, isHiddenDeckMember } from '../hooks/useCardDecks'
 import type { ChainItem } from './fx/chain'
 import type { DockedClip } from './filmShots'
 import { newStyleCard, setStyleItems, styleOf, tweakedItems, type StyleTweaks } from './styleCard'
+import { motionAttach, motionDrawAll, useClipMotion } from './fx/clipMotion'
 
 export type MixShots = NonNullable<FreeNodeData['lookMix']>['shots']
 
@@ -181,6 +182,48 @@ export interface MixerHands {
 }
 
 export const mixerHands = new Map<string, MixerHands>()
+
+// ── Drawing shots ahead. Not the open mixer's own work: it goes on while the
+// artist is elsewhere on the canvas (the mixer's panel is not drawn when it
+// is off screen), and the mixer joins the same engines when it comes back. ──
+type ShotSource = Extract<ChainItem, { kind: 'source' }>
+export const shotMoves = (c: DockedClip): boolean => c.kind === 'video' || !!c.gif
+export const mixKey = (nodeId: string, c: DockedClip): string => `mix:${nodeId}:${c.key}`
+/** A shot as the first picture of a chain. */
+export function shotSource(c: DockedClip): ShotSource {
+  const still = c.kind === 'image' ? c.url : c.poster ?? ''
+  return {
+    id: `shot:${c.key}`, kind: 'source', url: still, label: c.label,
+    ...(shotMoves(c) ? { video: c.url } : {}),
+    ...(c.kind === 'video' ? { clipIn: c.in || undefined, clipOut: Number.isFinite(c.out) ? c.out : undefined } : {}),
+    ...(c.gif ? { gif: true } : {}),
+  }
+}
+/** The chain a shot plays: itself through the look it wears, with its own settings. */
+export function shotItems(nodeId: string, c: DockedClip, styles: ProjectGroup[]): ChainItem[] {
+  const shots = useFreeNodeStore.getState().nodes[nodeId]?.lookMix?.shots ?? {}
+  return [shotSource(c), ...shotLookItems(shots, styles, c.key)]
+}
+/** Draw these moving shots' frames ahead through their looks (keys null: all
+ *  docked), in the order given, one after another; off stops it. */
+export function drawAhead(nodeId: string, clips: DockedClip[], styles: ProjectGroup[], keys: string[] | null, on: boolean): void {
+  for (const c of clips) {
+    if (!shotMoves(c) || (keys && !keys.includes(c.key))) continue
+    const k = mixKey(nodeId, c)
+    motionAttach(k, shotItems(nodeId, c, styles))
+    motionDrawAll(k, on)
+  }
+}
+/** How far each moving shot is drawn with its look as it is now. */
+export function drawnState(nodeId: string, clips: DockedClip[]): Record<string, { drawn: number; of: number; drawing?: true; note?: string; error?: string }> {
+  const by = useClipMotion.getState().byKey
+  const out: Record<string, { drawn: number; of: number; drawing?: true; note?: string; error?: string }> = {}
+  for (const c of clips) {
+    const e = by[mixKey(nodeId, c)]
+    if (e) out[c.key] = { drawn: e.drawn, of: Math.max(0, e.end - e.first), ...(e.drawAll ? { drawing: true as const } : {}), ...(e.note ? { note: e.note } : {}), ...(e.error ? { error: e.error } : {}) }
+  }
+  return out
+}
 
 /** One shot as the connector reads it. */
 export function shotSeconds(c: DockedClip): number | null {

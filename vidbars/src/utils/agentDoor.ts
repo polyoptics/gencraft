@@ -91,7 +91,7 @@ import { useRailRunStore } from '../store/railRunStore'
 import { cardFeed, tagsOf } from './cardBacks'
 import { docked, dockedCards, type DockedClip } from './filmShots'
 import { makeStyleCard, styleEffects, styleOf } from './styleCard'
-import { clearShots, giveLook, lookFor, mixerHands, saveShotAsNewLook, saveShotToStyle, setShotTweak, shotSeconds } from './lookMix'
+import { clearShots, drawAhead, drawnState, giveLook, lookFor, mixerHands, saveShotAsNewLook, saveShotToStyle, setShotTweak, shotSeconds } from './lookMix'
 import { getPoolContents, loadPoolDir } from '../store/poolStore'
 import { addDrawer, drawerName, moveItem, renameDrawer, stowCards, takeOutAt, toggleDrawer } from './cabinet'
 import { saveFailure, saveStripResult } from './fx/saveStrip'
@@ -2629,6 +2629,7 @@ function mixerOut(m: Mixer): Json {
   const hands = mixerHands.get(m.node.id)
   const seen = hands?.showing()
   const bake = hands?.bakeState()
+  const drawnAll = drawnState(m.node.id, m.clips)
   const look = (c: DockedClip) => lookFor(shots, m.styles, c.key)
   return {
     toolId: m.node.id,
@@ -2639,6 +2640,7 @@ function mixerOut(m: Mixer): Json {
       return {
         n: i + 1, key: c.key, name: c.label, kind: c.gif ? 'gif' : c.kind, ...(secs != null ? { seconds: Math.round(secs * 100) / 100 } : {}),
         look: look(c)?.name ?? null,
+        ...(drawnAll[c.key] ? { drawn: `${drawnAll[c.key].drawn}/${drawnAll[c.key].of}`, ...(drawnAll[c.key].drawing ? { drawing: true } : {}), ...(drawnAll[c.key].note ? { drawNote: drawnAll[c.key].note } : {}), ...(drawnAll[c.key].error ? { drawError: drawnAll[c.key].error } : {}) } : {}),
         ...(own.length ? { ownSettings: Object.fromEntries(own.map(([id, t]) => [id, { ...(t.params && Object.keys(t.params).length ? { params: t.params } : {}), ...(t.text !== undefined ? { text: t.text } : {}) }])) } : {}),
       }
     }),
@@ -2718,7 +2720,9 @@ async function editMixer(args: Json): Promise<Json> {
   const show = args.show && typeof args.show === 'object' ? args.show as Json : null
   const showKey = show && show.shot != null ? keysOf(show.shot, 'show')[0] : null
   const showSel = show && show.select != null ? keysOf(show.select, 'show') : []
-  if (!give.length && !set.length && !clear.length && !save && !show) throw new Error('Nothing to change. Give give, set, clear, save or show.')
+  const draw = args.draw && typeof args.draw === 'object' ? args.draw as Json : null
+  const drawKeys = draw && draw.shots != null ? keysOf(draw.shots, 'draw') : null
+  if (!give.length && !set.length && !clear.length && !save && !show && !draw) throw new Error('Nothing to change. Give give, set, clear, save, show or draw.')
 
   await agentGlide(say(args, 'Working in the look mixer'), mixerMid(m0))
   for (const g of give) giveLook(id, g.keys, g.look)
@@ -2745,6 +2749,10 @@ async function editMixer(args: Json): Promise<Json> {
     if (!hands) throw new Error('show: the mixer is not on screen now. move_view to the Film Look tool first.')
     if (showKey) hands.show(showKey, showSel)
     if (typeof show.play === 'boolean') hands.play(show.play)
+  }
+  if (draw) {
+    // Not the open mixer's work: it goes on wherever the artist's view is.
+    drawAhead(id, m0.clips, m0.styles, drawKeys, draw.on !== false)
   }
   // The cards docked are read again a beat after (a new Style card lands).
   await new Promise(r => setTimeout(r, 250))

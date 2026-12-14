@@ -8,14 +8,14 @@ import { CanvasMirror } from '../UI/CanvasMirror'
 import { EFFECTS, effectParams, knownKind, type ParamDef } from '../../utils/fx/effects'
 import { runChain, type ChainItem } from '../../utils/fx/chain'
 import { useAuxStore } from '../../utils/fx/aiEffects'
-import { MOTION_SIDE, clipStill, motionAttach, motionDrawAll, motionDrop, motionPlay, motionRest, motionSeek, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
+import { MOTION_SIDE, clipStill, motionAttach, motionDrop, motionPlay, motionRest, motionSeek, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
 import { makeClip } from '../../utils/fx/clipRun'
 import { saveCanvasImage } from '../../utils/saveImage'
 import { diskFileUrl } from '../../utils/diskUrl'
 import { cardFaceSize, createMediaCard } from '../../utils/cardGrid'
 import { markNew } from '../../utils/newCards'
 import { styleEffects, styleOf, tweakedItems } from '../../utils/styleCard'
-import { clearShots, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak } from '../../utils/lookMix'
+import { clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak } from '../../utils/lookMix'
 
 /** The LOOK MIXER (Brian 2026-11-13: "a general mix-all tool, centered
  *  around using the looks, modifying the settings, and applying them across
@@ -158,8 +158,11 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clips, shots, styles])
+  // The panel going off screen (zoomed away) does not let the shots' frames
+  // go: drawing ahead carries on, and they are here when it comes back. A
+  // shot that was playing is paused.
   useEffect(() => () => {
-    for (const k of Object.keys(useClipMotion.getState().byKey)) if (k.startsWith(`mix:${nodeId}:`)) motionDrop(k)
+    for (const [k, v] of Object.entries(useClipMotion.getState().byKey)) if (k.startsWith(`mix:${nodeId}:`) && v.playing) motionPlay(k, false)
   }, [nodeId])
 
   // ── Playing through the deck: a shot plays to its end, then the next ──
@@ -275,6 +278,44 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     window.setTimeout(() => setBake(null), failed ? 12000 : 5000)
   }
 
+  // ── Drawing shots ahead: every frame of a moving shot through its look,
+  // in the background, one shot after another. Its drawn layers are kept by
+  // the drawing tool, so Play, a frame pick and the mixing dials (Line mix,
+  // Shading mix) then come up without drawing anything again. ──
+  const drawShots = (list: DockedClip[], on: boolean) => drawAhead(nodeId, clips, styles, list.map(c => c.key), on)
+  const drawnOf = (c: DockedClip): { drawn: number; of: number; error?: string } | null => {
+    const e = engines[keyOf(nodeId, c)]
+    if (!e || !moves(c)) return null
+    return { drawn: e.drawn, of: Math.max(0, e.end - e.first), ...(e.error ? { error: e.error } : {}) }
+  }
+  const movers = clips.filter(moves)
+  // How full a shot's thumbnail is (0 dim, 1 lit: Brian 2026-12-14, "the icons
+  // are dimmed, and they fill up to the top"). The shot being drawn fills in
+  // two parts: its drawing steps as each one's layers land (most of the time
+  // goes there, and no frame is finished until all have), then its frames.
+  const auxVersion = useAuxStore(s => s.version)
+  const activeKey = movers.map(c => keyOf(nodeId, c)).find(k => { const e = engines[k]; return !!e && !!e.note && !e.error && e.drawn < Math.max(1, e.end - e.first) }) ?? ''
+  const stage = useRef({ key: '', v0: 0 })
+  if (stage.current.key !== activeKey) stage.current = { key: activeKey, v0: auxVersion }
+  const fillOf = (c: DockedClip): { fill: number; state: 'idle' | 'queued' | 'drawing' | 'done' | 'error' } => {
+    if (!moves(c)) return { fill: 1, state: 'idle' }
+    const k = keyOf(nodeId, c)
+    const e = engines[k]
+    if (!e) return { fill: 0, state: 'idle' }
+    const of = Math.max(1, e.end - e.first)
+    const frames = Math.min(1, e.drawn / of)
+    if (e.error) return { fill: frames, state: 'error' }
+    if (e.end > e.first && e.drawn >= of) return { fill: 1, state: 'done' }
+    if (k === activeKey) {
+      const steps = Math.max(1, itemsFor(c).filter(x => x.kind === 'effect' && x.effect !== 'linemix' && x.effect !== 'shademix').length)
+      const drawnSteps = frames > 0 ? 1 : Math.min(1, (auxVersion - stage.current.v0) / steps)
+      return { fill: 0.8 * drawnSteps + 0.2 * frames, state: 'drawing' }
+    }
+    return { fill: frames, state: e.drawAll ? 'queued' : 'idle' }
+  }
+  const readyCount = movers.filter(c => { const d = drawnOf(c); return !!d && d.of > 0 && d.drawn >= d.of }).length
+  const drawingAll = movers.some(c => engines[keyOf(nodeId, c)]?.drawAll && !(engines[keyOf(nodeId, c)]?.error))
+
   // ── Lent to the connector while the mixer is open (utils/lookMix) ──
   const hands = useRef({ runBake, clips, bake, selected, i, playing, faceNow, goTo })
   hands.current = { runBake, clips, bake, selected, i, playing, faceNow, goTo }
@@ -363,10 +404,15 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
               }} />
             ))}
           </div>
+          <style>{`
+            @keyframes lmx-rise { from { background-position: 0 160%; } to { background-position: 0 -80%; } }
+            @keyframes lmx-wait { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+            @keyframes lmx-flash { 0% { opacity: 0.85; } 100% { opacity: 0; } }
+          `}</style>
           <div style={{ display: 'flex', gap: 4, overflowX: 'auto', paddingBottom: 4 }}>
             {clips.map((c, k) => (
               <Tile key={c.key} clip={c} on={k === i} picked={selected.has(c.key)} colour={colourOf(styleFor(c))}
-                changed={!!Object.keys(shots[c.key]?.tweaks ?? {}).length} onClick={e => pick(k, e)} />
+                changed={!!Object.keys(shots[c.key]?.tweaks ?? {}).length} ready={drawnOf(c)} fill={fillOf(c)} onClick={e => pick(k, e)} />
             ))}
           </div>
         </div>
@@ -409,15 +455,10 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
             <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, width: 96, textAlign: 'right' }}>{m && clip && moves(clip) ? `${(m.engaged ? m.frame - m.first : Math.round(stillAt * Math.max(0, len - 1))) + 1} / ${len}` : 'still'}</span>
             <button data-look-mixer-draw style={lit(!!m?.drawAll)} disabled={!m}
               title="Draw every frame of the selected shots through their looks, in the background, so they play smoothly"
-              onClick={() => {
-                const on = !m?.drawAll
-                for (const c of clips) {
-                  if (!selected.has(c.key) || !moves(c)) continue
-                  const k = keyOf(nodeId, c)
-                  if (k !== curKey) motionAttach(k, itemsFor(c))
-                  motionDrawAll(k, on)
-                }
-              }}>{m && m.drawn >= len ? 'Drawn' : 'Draw'}</button>
+              onClick={() => drawShots(clips.filter(c => selected.has(c.key)), !m?.drawAll)}>{m && m.drawn >= len ? 'Drawn' : 'Draw'}</button>
+            <button data-look-mixer-draw-all style={lit(drawingAll || (movers.length > 0 && readyCount >= movers.length))} disabled={!movers.length}
+              title={`Draw every shot through its look ahead of time, one after another, so each plays at once and its mixing dials are live. A shot takes many minutes the first time; what is drawn is kept. ${readyCount} of ${movers.length} shots are ready. Click again to stop`}
+              onClick={() => drawShots(clips, !drawingAll)}>{readyCount >= movers.length && movers.length ? 'All drawn' : drawingAll ? `Drawing ${readyCount}/${movers.length}` : `Draw all shots ${readyCount}/${movers.length}`}</button>
             <span style={{ color: C.dim, fontSize: 12 }}>{i + 1} / {clips.length}</span>
           </div>
         </section>
@@ -504,17 +545,44 @@ const SegmentWords: React.FC<{ value: string; onCommit: (t: string) => void }> =
   )
 }
 
-const Tile: React.FC<{ clip: DockedClip; on: boolean; picked: boolean; colour: string; changed: boolean; onClick: (e: React.MouseEvent) => void }> = ({ clip, on, picked, colour, changed, onClick }) => {
+const Tile: React.FC<{ clip: DockedClip; on: boolean; picked: boolean; colour: string; changed: boolean; ready: { drawn: number; of: number; error?: string } | null; fill: { fill: number; state: 'idle' | 'queued' | 'drawing' | 'done' | 'error' }; onClick: (e: React.MouseEvent) => void }> = ({ clip, on, picked, colour, changed, ready, fill, onClick }) => {
+  const full = !!ready && ready.of > 0 && ready.drawn >= ready.of
   const src = useResolvedMedia(clip.poster ?? (clip.kind === 'image' ? clip.url : null))
   return (
     <div data-look-mixer-shot={clip.label} onClick={onClick} title={`${clip.label}\nClick: this shot · Shift: a run of shots · Ctrl: add or take away`} style={{
       width: 120, flexShrink: 0, cursor: 'pointer', borderRadius: 4, overflow: 'hidden', boxSizing: 'border-box',
       border: `2px solid ${on ? '#fff' : picked ? C.sel : 'transparent'}`, background: C.panel2,
     }}>
-      <div style={{ height: 62, background: src ? `#222 url("${src}") center / cover` : '#2a2c38' }} />
+      {/* The thumbnail fills from the bottom as the shot is drawn: dim and
+          grey below the line it has not reached, lit above nothing. A shot
+          never asked to draw (idle, nothing drawn) is shown plain. */}
+      <div data-look-mixer-fill={fill.state} style={{ height: 62, position: 'relative', overflow: 'hidden', background: '#2a2c38' }}>
+        {(() => {
+          const plain = fill.state === 'idle' && fill.fill === 0
+          const pic: React.CSSProperties = { position: 'absolute', inset: 0, background: src ? `#222 url("${src}") center / cover` : '#2a2c38' }
+          const top = `${(1 - fill.fill) * 100}%`
+          return (
+            <>
+              <div style={{ ...pic, filter: plain ? 'none' : 'grayscale(1) brightness(0.38)', animation: fill.state === 'queued' ? 'lmx-wait 2.4s ease-in-out infinite' : 'none' }} />
+              {!plain && <div style={{ ...pic, clipPath: `inset(${top} 0 0 0)`, transition: 'clip-path 1.2s cubic-bezier(.2,.8,.2,1)' }} />}
+              {fill.state === 'drawing' && (
+                <>
+                  {/* the waterline, and light running up through the lit part */}
+                  <div style={{ position: 'absolute', left: 0, right: 0, top, height: 2, marginTop: -1, background: '#bfe0ff', boxShadow: '0 0 8px 2px rgba(140,190,255,0.9)', transition: 'top 1.2s cubic-bezier(.2,.8,.2,1)' }} />
+                  <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(0deg, transparent 0%, rgba(160,205,255,0.35) 50%, transparent 100%)', backgroundSize: '100% 60%', backgroundRepeat: 'no-repeat', animation: 'lmx-rise 1.8s linear infinite', mixBlendMode: 'screen' }} />
+                </>
+              )}
+              {fill.state === 'done' && <div style={{ position: 'absolute', inset: 0, animation: 'lmx-flash 0.9s ease-out 1', background: 'rgba(200,230,255,0.9)', opacity: 0, pointerEvents: 'none' }} />}
+            </>
+          )
+        })()}
+      </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '2px 5px', fontSize: 11 }}>
         <b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{clip.label}</b>
         {changed && <span title="This shot has its own settings" style={{ color: C.sel }}>●</span>}
+        {ready?.error ? <span data-look-mixer-ready="error" title={`Could not draw: ${ready.error}`} style={{ color: C.warn }}>!</span>
+          : full ? <span data-look-mixer-ready="yes" title="Drawn: plays at once" style={{ color: '#7fd18c' }}>✓</span>
+          : ready && ready.drawn > 0 ? <span data-look-mixer-ready="part" title={`${ready.drawn} of ${ready.of} frames drawn`} style={{ color: C.dim, fontFamily: 'ui-monospace, monospace' }}>{Math.floor((ready.drawn / Math.max(1, ready.of)) * 100)}%</span> : null}
         <span style={{ color: C.dim, fontFamily: 'ui-monospace, monospace' }}>{clip.gif ? 'GIF' : clip.kind === 'video' ? 'vid' : 'pic'}</span>
       </div>
       <div style={{ height: 4, background: colour }} />

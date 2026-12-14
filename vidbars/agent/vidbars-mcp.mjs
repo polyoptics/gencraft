@@ -778,6 +778,7 @@ const TOOLS = [
         clear: { description: 'Shot keys, or "all": drop their own settings.' },
         save: { type: 'object', properties: { shot: { type: 'string' }, as: { type: 'string', description: 'A name: save as a new look under it. Left out: update the look the shot wears.' }, wear: { description: 'With as: other shot keys (or "all") that take the new look too.' } }, required: ['shot'] },
         show: { type: 'object', properties: { shot: { type: 'string' }, select: { type: 'array', items: { type: 'string' } }, play: { type: 'boolean' } } },
+        draw: { type: 'object', description: 'Draw shots through their looks ahead of time, in the background, one after another, so each then plays at once and its mixing dials (Line mix, Shading mix) are live. Many minutes a shot the first time; what is drawn is kept. read_look_mixer gives each shot\'s drawn count. on false stops it.', properties: { shots: { description: 'Shot keys, or "all".' }, on: { type: 'boolean' } }, required: ['shots'] },
       },
       required: ['toolId'],
     },
