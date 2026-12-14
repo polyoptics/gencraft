@@ -132,7 +132,9 @@ export interface FreeNodeData {
   /** The look mixer (a Film Look node mixing a deck that is not the film's
    *  own): each shot's look and its own changes to it, by the shot's key
    *  (utils/filmShots DockedClip.key). components/FilmMixer/LookMixer. */
-  lookMix?: { shots: Record<string, { style?: string; tweaks?: import('../utils/styleCard').StyleTweaks }> }
+  lookMix?: { shots: Record<string, { style?: string; tweaks?: import('../utils/styleCard').StyleTweaks }>
+    /** Draw every docked shot ahead (utils/lookMix drawAhead): asked for, so it is taken up again after the app reloads. */
+    drawAll?: boolean }
   /** State workspaces: the icons and the lines between them (utils/stateSpace). */
   stateSpace?: import('../utils/stateSpace').StateSpaceData
   /** Loop strips: the RECIPE — slots left to right (utils/rail). */
