@@ -34,6 +34,14 @@ export const MOTION_SIDE = 960
 /** What the drawing tools are asked to draw at: a Run's own size (railRun
  *  RUN_SIDE), so what is drawn here is what a Run finds kept. */
 const RUN_DRAW_SIDE = 8192
+/** The look mixer's shots are drawn at the size the film look was made at
+ *  (the original tool drew and mastered at 1280 x 720), not at the clip's
+ *  full size: its picture is MOTION_SIDE wide, and a 1920 drawing costs over
+ *  twice the time per step for detail the mixer cannot show. The bake at the
+ *  end draws at full size. A loop strip's own play stays at full size, so
+ *  its Run uses the same drawings. (Measured 2026-12-14: a 104-frame chunk
+ *  through the film look, about 30 minutes at 1920.) */
+const MIX_DRAW_SIDE = 1280
 /** Frames kept per engine (small JPEGs): a minute or so of film. */
 const KEEP_FRAMES = 1800
 
@@ -438,7 +446,7 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
         const sig = e.sig
         const items = e.items
         const s = items[0] as Source
-        const r = await runChain([{ ...s, url: got.urls[t], video: undefined }, ...items.slice(1)], MOTION_SIDE, false, { drawSide: RUN_DRAW_SIDE })
+        const r = await runChain([{ ...s, url: got.urls[t], video: undefined }, ...items.slice(1)], MOTION_SIDE, false, { drawSide: e.key.startsWith('mix:') ? MIX_DRAW_SIDE : RUN_DRAW_SIDE })
         forgetImage(got.urls[t])
         const failed = aux ? clipChunkError() : null
         if (failed) return failed
