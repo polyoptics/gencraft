@@ -1,0 +1,168 @@
+// lookMix.ts — what a look mixer's shots wear, and the ways it changes
+// (Brian 2026-12-14: "looking through them all, saving and dropping the
+// presets, creating them, changing the options. It's all saving in real
+// time, and then I can bake it at the end").
+//
+// The mixer's window (components/FilmMixer/LookMixer) and the connector
+// (utils/agentDoor) both write through here, so a change Claude makes is the
+// change the artist's own click makes. What each shot wears is kept on the
+// Film Look node (FreeNodeData.lookMix) the moment it changes; the looks
+// themselves live on their Style cards.
+
+import { useBoardsStore, type ProjectGroup } from '../store/boardsStore'
+import { useCanvasStore } from '../store/canvasStore'
+import { useFreeNodeStore, type FreeNodeData } from '../store/freeNodeStore'
+import { useUndoCoordinator } from '../store/undoCoordinator'
+import { cardVisualRect } from '../hooks/useCardDecks'
+import type { ChainItem } from './fx/chain'
+import type { DockedClip } from './filmShots'
+import { newStyleCard, setStyleItems, styleOf, tweakedItems, type StyleTweaks } from './styleCard'
+
+export type MixShots = NonNullable<FreeNodeData['lookMix']>['shots']
+
+const checkpoint = () => useUndoCoordinator.getState().checkpoint()
+
+/** Change what the shots of a mixer wear. */
+export function writeMix(nodeId: string, fn: (s: MixShots) => MixShots): void {
+  const node = useFreeNodeStore.getState().nodes[nodeId]
+  if (!node) return
+  useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: { shots: fn({ ...(node.lookMix?.shots ?? {}) }) } })
+}
+
+/** The look a shot wears: the one given to it, else the first docked. */
+export function lookFor(shots: MixShots, styles: ProjectGroup[], key: string): ProjectGroup | null {
+  const want = shots[key]?.style
+  return styles.find(g => g.id === want) ?? styles[0] ?? null
+}
+
+/** A shot's look as it plays: the Style card's effects with the shot's own
+ *  settings over them. */
+export function shotLookItems(shots: MixShots, styles: ProjectGroup[], key: string): ChainItem[] {
+  const look = styleOf(lookFor(shots, styles, key) ?? undefined)
+  return look ? tweakedItems(look.items, shots[key]?.tweaks) : []
+}
+
+/** Give a look to shots. One undo. */
+export function giveLook(nodeId: string, keys: Iterable<string>, styleId: string): void {
+  checkpoint()
+  writeMix(nodeId, s => { for (const k of keys) s[k] = { ...s[k], style: styleId }; return s })
+}
+
+/** Change one effect's settings (or a Segment card's words) for shots. No
+ *  undo step of its own: a slider drag makes one when it starts. */
+export function setShotTweak(nodeId: string, keys: Iterable<string>, effectId: string,
+  change: { params?: Record<string, number>; text?: string } | null): void {
+  writeMix(nodeId, s => {
+    for (const k of keys) {
+      const tw: StyleTweaks = { ...(s[k]?.tweaks ?? {}) }
+      const t = { ...tw[effectId] }
+      if (change === null) delete tw[effectId]
+      else tw[effectId] = { ...t, ...(change.text !== undefined ? { text: change.text } : {}), ...(change.params ? { params: { ...t.params, ...change.params } } : {}) }
+      s[k] = { ...s[k], tweaks: tw }
+    }
+    return s
+  })
+}
+
+/** One setting of one effect back to the look's own value, for shots. One undo. */
+export function resetShotParam(nodeId: string, keys: Iterable<string>, effectId: string, param: string): void {
+  checkpoint()
+  writeMix(nodeId, s => {
+    for (const k of keys) {
+      const tw = { ...(s[k]?.tweaks ?? {}) }
+      const p = { ...tw[effectId]?.params }
+      delete p[param]
+      tw[effectId] = { ...tw[effectId], params: p }
+      s[k] = { ...s[k], tweaks: tw }
+    }
+    return s
+  })
+}
+
+/** Drop the shots' own settings: back to the look as its Style card has it. One undo. */
+export function clearShots(nodeId: string, keys: Iterable<string>): void {
+  checkpoint()
+  writeMix(nodeId, s => { for (const k of keys) s[k] = { ...s[k], tweaks: {} }; return s })
+}
+
+/** Make a shot's settings the look's own, for every shot that wears it. One
+ *  undo. Resolves the Style card's id, or null when the shot has no look. */
+export function saveShotToStyle(nodeId: string, key: string, styles: ProjectGroup[]): string | null {
+  const shots = useFreeNodeStore.getState().nodes[nodeId]?.lookMix?.shots ?? {}
+  const card = lookFor(shots, styles, key)
+  const look = styleOf(card ?? undefined)
+  if (!card || !look) return null
+  checkpoint()
+  setStyleItems(card.id, tweakedItems(look.items, shots[key]?.tweaks))
+  // These are the look's own now: the shot no longer differs from it.
+  writeMix(nodeId, s => { s[key] = { ...s[key], tweaks: {} }; return s })
+  return card.id
+}
+
+/** A shot's settings as a NEW look: a Style card of its own, set down
+ *  touching the look it came from (so it is docked with it), worn by
+ *  `wearers` (the shot itself when left out). The look it came from is not
+ *  changed. One undo. Resolves the new card's id, or why not. */
+export async function saveShotAsNewLook(nodeId: string, key: string, styles: ProjectGroup[],
+  opts: { name?: string; face?: string | null; wearers?: Iterable<string> } = {}): Promise<{ id: string } | { error: string }> {
+  const shots = useFreeNodeStore.getState().nodes[nodeId]?.lookMix?.shots ?? {}
+  const card = lookFor(shots, styles, key)
+  const look = styleOf(card ?? undefined)
+  if (!card || !look) return { error: 'This shot has no look to save from. Dock a Style card with the deck first.' }
+  const taken = new Set(useBoardsStore.getState().groups.map(g => g.name))
+  let name = (opts.name ?? '').trim()
+  if (!name) { let n = 2; do name = `${card.name} ${n++}`; while (taken.has(name)) }
+  checkpoint()
+  const made = await newStyleCard({ name, items: tweakedItems(look.items, shots[key]?.tweaks), from: look.from, face: opts.face ?? null, at: besideCard(card) })
+  if ('error' in made) return made
+  const wear = new Set(opts.wearers ?? [key])
+  wear.add(key)
+  writeMix(nodeId, s => { for (const k of wear) s[k] = { style: made.id, tweaks: {} }; return s })
+  return made
+}
+
+/** A spot touching the right of `card`'s row, past whatever already lies
+ *  there, for a card of the size cards are made at now: its centre. */
+function besideCard(card: ProjectGroup): { cx: number; cy: number } {
+  const bs = useBoardsStore.getState()
+  const zoom = useCanvasStore.getState().zoom
+  const r = cardVisualRect(card, bs.boards, zoom)?.rect
+  if (!r) return { cx: card.originX, cy: card.originY }
+  const w = r.right - r.left
+  const rects = bs.groups.filter(g => !g.pin && g.id !== card.id)
+    .map(g => cardVisualRect(g, bs.boards, zoom)?.rect).filter((x): x is NonNullable<typeof x> => !!x)
+    .filter(o => o.bottom > r.top + 1 && o.top < r.bottom - 1)
+  let left = r.right
+  for (let moved = true; moved;) {
+    moved = false
+    for (const o of rects) if (o.right > left + 1 && o.left < left + w) { left = o.right; moved = true }
+  }
+  return { cx: left + w / 2, cy: (r.top + r.bottom) / 2 }
+}
+
+// ── The mixer's window, for what only it can do ─────────────────────────
+
+/** How a bake is going, as the mixer's header says it. */
+export interface MixBake { text: string; running: boolean }
+
+/** What an open look mixer lends the connector: its bake, which shot it
+ *  shows, and its picture. Set while the mixer is on screen. */
+export interface MixerHands {
+  /** Bake these shots (null: all). False when a bake is already running. */
+  bake(keys: string[] | null): boolean
+  stop(): void
+  bakeState(): MixBake | null
+  /** Show a shot (and select these, when given). */
+  show(key: string, select?: string[]): void
+  play(on: boolean): void
+  showing(): { key: string | null; selected: string[]; playing: boolean }
+  /** The picture it shows now, as a JPEG data url, for a new look's face. */
+  face(): string | null
+}
+
+export const mixerHands = new Map<string, MixerHands>()
+
+/** One shot as the connector reads it. */
+export function shotSeconds(c: DockedClip): number | null {
+  return c.kind === 'video' ? (Number.isFinite(c.out) ? Math.max(0, c.out - c.in) : null) : c.out
+}

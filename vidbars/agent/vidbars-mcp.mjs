@@ -25,6 +25,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -749,6 +750,44 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { toolId: { type: 'string' }, do: { type: 'string', enum: ['run', 'stop'] } }, required: ['toolId'] },
   },
   {
+    name: 'make_style_card',
+    description: 'Make a Style card from a loop strip: the strip\'s look (its effect cards in order, what is tucked under them, its look rows) as a card the artist can carry, with what the strip shows now as its face. It is set down just below the strip. A Style card docked with a deck at a Film Look tool is a look its mixer gives to shots (read_look_mixer). One undo takes it away.',
+    inputSchema: { type: 'object', properties: { toolId: { type: 'string', description: 'The loop strip\'s id, from list_tools.' }, name: { type: 'string', description: 'A name for the look. Left out: the strip\'s name and "style".' } }, required: ['toolId'] },
+  },
+  {
+    name: 'find_cuts',
+    description: 'Find where the shots change in a movie on a card: the times, in seconds, at which the picture cuts, each with how sure it is (0 to 1). Read-only for VidBars. Use it to cut a film into its shots: add_to_rough_cut the card, edit_rough_cut split at the times (latest first: the part before a split keeps the clip\'s id), mark them picked, deck_of_picks deals one card per shot. Look at the unsure ones before you split there: a fast move or a flash can read as a cut.',
+    inputSchema: { type: 'object', properties: { cardId: { type: 'string' }, sure: { type: 'number', description: 'How big a change counts as a sure cut, 0.05 to 0.9. Default 0.3; lower finds softer cuts (and more false ones).' } }, required: ['cardId'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'read_look_mixer',
+    description: 'Read the look mixer of a Film Look tool: the shots docked to it in order (key, name, kind, seconds, the look each wears and the settings it changed for itself), its looks (the Style cards docked with the deck, each with its effects, their ids and settings), which shot it shows, how a bake is going, and dockAt: the spot where arrange_cards docks cards (a closed deck by its front card, and Style cards) to it. Read-only.',
+    inputSchema: { type: 'object', properties: { toolId: { type: 'string', description: 'The Film Look tool\'s id, from list_tools (type filmMixer).' } }, required: ['toolId'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'edit_look_mixer',
+    description: 'Work in a look mixer as the artist does, saved the moment it changes. Done in this order: give (a look to shots); set (settings of one effect of the look, for some shots only: the look\'s own Style card is not changed); clear (drop shots\' own settings, back to the look as saved); save (make one shot\'s settings the look\'s own, for every shot that wears it; or with as: a NEW look, a Style card of its own docked beside the one it came from, worn by that shot and by wear); show (which shot the mixer shows, and play). Shots are named by their key from read_look_mixer, or "all". To drop a look, delete its Style card (delete_cards) or move it away from the deck: its shots go back to the first look. Each part is one undo.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        toolId: { type: 'string' },
+        give: { type: 'array', items: { type: 'object', properties: { shots: { description: 'Shot keys, or "all".' }, look: { type: 'string', description: 'The Style card\'s id.' } }, required: ['shots', 'look'] } },
+        set: { type: 'array', items: { type: 'object', properties: { shots: { description: 'Shot keys, or "all".' }, effect: { type: 'string', description: 'The effect\'s id in the look (read_look_mixer).' }, params: { type: 'object', description: 'Settings by key, numbers within each one\'s range (list_effects with kind).' }, text: { type: 'string', description: 'A Segment card\'s words for these shots (who is in them).' } }, required: ['shots', 'effect'] } },
+        clear: { description: 'Shot keys, or "all": drop their own settings.' },
+        save: { type: 'object', properties: { shot: { type: 'string' }, as: { type: 'string', description: 'A name: save as a new look under it. Left out: update the look the shot wears.' }, wear: { description: 'With as: other shot keys (or "all") that take the new look too.' } }, required: ['shot'] },
+        show: { type: 'object', properties: { shot: { type: 'string' }, select: { type: 'array', items: { type: 'string' } }, play: { type: 'boolean' } } },
+      },
+      required: ['toolId'],
+    },
+  },
+  {
+    name: 'bake_look_mixer',
+    description: 'Bake a look mixer\'s shots (do: bake, the default) or stop the bake (do: stop): every frame of each shot drawn through its look at full size, the finished shots landing as cards below the Film Look tool. This is the long step: minutes a shot. It goes on after this answers; read_look_mixer says how far it is. Bake a few shots (shots: their keys) to check a look; bake all only when the artist says the looks are done.',
+    inputSchema: { type: 'object', properties: { toolId: { type: 'string' }, shots: { description: 'Shot keys. Left out or "all": every shot.' }, do: { type: 'string', enum: ['bake', 'stop'] } }, required: ['toolId'] },
+  },
+  {
     name: 'read_prompts',
     description: 'Read a Card Prompts window (its prompt tabs, which one is in use, and the cards feeding it with the words on their backs) or a Prompt Pad (its text, word groups and saved prompts). Read-only.',
     inputSchema: { type: 'object', properties: { toolId: { type: 'string' } }, required: ['toolId'] },
@@ -932,6 +971,7 @@ const OPS = {
   read_media_pool: 'poolRead', read_chart: 'chartRead', lay_chart_like: 'chartLike', chart_card: 'chartCard', replace_card: 'replace', edit_members: 'members', copy_cards: 'copy', paste_style: 'style', read_board: 'boardRead',
   read_prompts: 'promptsRead', edit_prompts: 'promptsEdit',
   read_loop_strip: 'stripRead', edit_loop_strip: 'stripEdit', run_loop_strip: 'stripRun',
+  make_style_card: 'stripStyle', read_look_mixer: 'mixRead', edit_look_mixer: 'mixEdit', bake_look_mixer: 'mixBake',
   read_viewer: 'viewerRead', show_in_viewer: 'viewerShow',
   read_3d_set: 'set3dRead', add_to_3d_set: 'set3dAdd', draw_path: 'pathDraw', edit_path: 'pathEdit', play_paths: 'pathPlay',
 }
@@ -1099,7 +1139,50 @@ async function dealDeck(args) {
   return [{ type: 'text', text: JSON.stringify(result, null, 1) }]
 }
 
-const LOCAL = { get_card_media: getCardMedia, send_file: sendFile, deal_deck: dealDeck, edit_cards: editCards, edit_blocks: editBlocks, edit_board: editBoard }
+// ── Shot changes in a movie: ffmpeg's scene score, read here ─────────────
+
+const FFMPEG_DIR = 'C:\\Users\\User\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.0.2-full_build\\bin'
+/** ffmpeg: FFMPEG's own, else on PATH, else the winget copy the film's scripts use (electron/sketchWorker.cjs). */
+function ffmpegBin() {
+  if (process.env.FFMPEG) return process.env.FFMPEG
+  const exe = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
+  for (const d of (process.env.PATH || '').split(path.delimiter)) {
+    if (d && fs.existsSync(path.join(d, exe))) return path.join(d, exe)
+  }
+  return path.join(FFMPEG_DIR, exe)
+}
+
+async function findCuts(args) {
+  const res = await ask('media', { ids: [String(args.cardId ?? '')], kinds: ['video'], doing: args.doing || 'Finding the cuts' })
+  const m = res.media[0]
+  if (!m) throw new Error('That card holds no movie.')
+  const file = fileOfKept(m.kept, m.name)
+  if (!file || !fs.existsSync(file)) throw new Error('The movie\'s file could not be found on this computer.')
+  const sure = Math.min(0.9, Math.max(0.05, Number.isFinite(Number(args.sure)) && args.sure != null ? Number(args.sure) : 0.3))
+  const low = Math.min(sure, Math.max(0.05, sure / 2))
+  const err = await new Promise((resolve, reject) => {
+    const c = spawn(ffmpegBin(), ['-hide_banner', '-i', file, '-vf', `scale=320:-1,select='gt(scene,${low})',metadata=print`, '-an', '-f', 'null', '-'], { windowsHide: true })
+    let text = ''
+    c.stderr.on('data', d => { text += d; if (text.length > 4e6) text = text.slice(-2e6) })
+    c.on('error', () => reject(new Error('ffmpeg was not found on this computer.')))
+    c.on('close', () => resolve(text))
+  })
+  const dur = /Duration: (\d+):(\d+):([\d.]+)/.exec(err)
+  const seconds = dur ? Number(dur[1]) * 3600 + Number(dur[2]) * 60 + Number(dur[3]) : undefined
+  const found = []
+  const re = /pts_time:([\d.]+)[\s\S]*?scene_score=([\d.]+)/g
+  for (let x; (x = re.exec(err));) found.push({ at: Math.round(Number(x[1]) * 1000) / 1000, score: Math.round(Number(x[2]) * 100) / 100 })
+  const cuts = found.filter(c => c.at > 0.2 && (seconds == null || c.at < seconds - 0.2))
+  const result = {
+    card: m.card, ...(seconds != null ? { seconds } : {}),
+    cuts: cuts.filter(c => c.score >= sure).map(c => c.at),
+    unsure: cuts.filter(c => c.score < sure),
+    note: `cuts: changes of ${sure} or more. unsure: smaller ones, each with its score; some are cuts between like shots, some a fast move. A fade to black at the very end is not a cut.`,
+  }
+  return [{ type: 'text', text: JSON.stringify(result, null, 1) }]
+}
+
+const LOCAL = { get_card_media: getCardMedia, find_cuts: findCuts, send_file: sendFile, deal_deck: dealDeck, edit_cards: editCards, edit_blocks: editBlocks, edit_board: editBoard }
 
 const out = msg => process.stdout.write(JSON.stringify(msg) + '\n')
 
@@ -1112,8 +1195,8 @@ async function handle(msg) {
       return ok({
         protocolVersion: params?.protocolVersion || '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'vidbars', version: '1.23.0' },
-        instructions: 'VidBars is the artist\'s card canvas. You may read cards and decks, hand out the media on cards as files, and deal a deck of cards: new cards, results brought in from another tool, and linked cards of cards that are there. You can use the tools of VidBars: set one down (place_tool), build a 3D set from cards that hold models (make_3d_set, stand_in_3d_set), square up a model that came in facing the wrong way (square_up_models), add shapes and cameras to it and draw paths for them to ride (read_3d_set, add_to_3d_set, draw_path, edit_path, play_paths), put effects on picture cards (list_effects, add_effects, edit_effects, save_effects), run pictures through a loop strip (read_loop_strip, edit_loop_strip, run_loop_strip), read and write prompts in a Card Prompts window (read_prompts, edit_prompts), keep cards in a cabinet\'s drawers (read_cabinet, edit_cabinet), look through a folder in a Media Pool (read_media_pool), show a card big in a Viewer (show_in_viewer), move the artist\'s view to show them something (read_view, move_view), make a GIF or a movie of cards, add cards to a Rough Cut and cut there (read_rough_cut, edit_rough_cut, deck_of_picks), draw storylines and trees (build_storyline, edit_storyline), read a chart the artist made as a layout and lay other cards out the same way (read_chart, lay_chart_like), bake a chart into a card and bring it back out (chart_card), replace a card everywhere charts show it (replace_card), set who belongs to a faction or family card and who reports to whom or is whose parent (edit_members), lay out the face of a scene card (read_scene, edit_scene), and set up state machines in a States workspace (read_states, build_states, edit_states, run_states). You may also change what is there when the artist asks for it: edit cards and their faces (edit_cards), the blocks a card holds (edit_blocks: add, remove, order, move, take out, merge), the bars on a block\'s board (read_board, edit_board), copy cards (copy_cards), arrange, open and close decks, link, delete; each change is one undo, and undo takes your last one back. Do not change or delete anything the artist did not ask you to. Read before you deal or change, keep card text short, and tell the artist plainly what you did. The artist sees your pointer in VidBars with a bubble: give each request a few plain words in "doing". To use a card\'s picture or model with another tool, get_card_media then send_file to the upload address that tool gives; bring what comes back onto a card with deal_deck (media, and from: the cards it was made from). A 3D model that comes back with a preview picture is ONE media entry: the model, with the picture as its thumbnail.',
+        serverInfo: { name: 'vidbars', version: '1.24.0' },
+        instructions: 'VidBars is the artist\'s card canvas. You may read cards and decks, hand out the media on cards as files, and deal a deck of cards: new cards, results brought in from another tool, and linked cards of cards that are there. You can use the tools of VidBars: set one down (place_tool), build a 3D set from cards that hold models (make_3d_set, stand_in_3d_set), square up a model that came in facing the wrong way (square_up_models), add shapes and cameras to it and draw paths for them to ride (read_3d_set, add_to_3d_set, draw_path, edit_path, play_paths), put effects on picture cards (list_effects, add_effects, edit_effects, save_effects), run pictures through a loop strip (read_loop_strip, edit_loop_strip, run_loop_strip), make a strip\'s look into a Style card (make_style_card) and mix a film with it at a Film Look tool: find a movie\'s cuts (find_cuts), dock its shots and Style cards to the tool, give looks to shots, change a look\'s settings for some shots, save them into the look or as a new look, and bake at the end (read_look_mixer, edit_look_mixer, bake_look_mixer), read and write prompts in a Card Prompts window (read_prompts, edit_prompts), keep cards in a cabinet\'s drawers (read_cabinet, edit_cabinet), look through a folder in a Media Pool (read_media_pool), show a card big in a Viewer (show_in_viewer), move the artist\'s view to show them something (read_view, move_view), make a GIF or a movie of cards, add cards to a Rough Cut and cut there (read_rough_cut, edit_rough_cut, deck_of_picks), draw storylines and trees (build_storyline, edit_storyline), read a chart the artist made as a layout and lay other cards out the same way (read_chart, lay_chart_like), bake a chart into a card and bring it back out (chart_card), replace a card everywhere charts show it (replace_card), set who belongs to a faction or family card and who reports to whom or is whose parent (edit_members), lay out the face of a scene card (read_scene, edit_scene), and set up state machines in a States workspace (read_states, build_states, edit_states, run_states). You may also change what is there when the artist asks for it: edit cards and their faces (edit_cards), the blocks a card holds (edit_blocks: add, remove, order, move, take out, merge), the bars on a block\'s board (read_board, edit_board), copy cards (copy_cards), arrange, open and close decks, link, delete; each change is one undo, and undo takes your last one back. Do not change or delete anything the artist did not ask you to. Read before you deal or change, keep card text short, and tell the artist plainly what you did. The artist sees your pointer in VidBars with a bubble: give each request a few plain words in "doing". To use a card\'s picture or model with another tool, get_card_media then send_file to the upload address that tool gives; bring what comes back onto a card with deal_deck (media, and from: the cards it was made from). A 3D model that comes back with a preview picture is ONE media entry: the model, with the picture as its thumbnail.',
       })
     case 'ping': return ok({})
     case 'tools/list': return ok({ tools: TOOLS })

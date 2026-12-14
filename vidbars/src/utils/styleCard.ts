@@ -124,10 +124,31 @@ export function setStyleItems(groupId: string, items: ChainItem[]): void {
   }))
 }
 
+/** A new Style card: a look under a name, its face a picture (a JPEG data
+ *  url) when there is one, set down with its centre at `at`. No undo step of
+ *  its own: the caller makes it. Resolves the card's id, or why not. */
+export async function newStyleCard(o: { name: string; items: ChainItem[]; from?: string; face?: string | null; at: { cx: number; cy: number } }): Promise<{ id: string } | { error: string }> {
+  let id: string | null
+  if (o.face) id = createMediaCard(o.at, [{ media: { url: o.face, type: 'image', originalName: `${o.name}.jpg` }, label: o.name }])
+  else {
+    const { createTextCard } = await import('./cardGrid')
+    id = createTextCard(o.at, { title: o.name })
+  }
+  if (!id) return { error: 'The card could not be made' }
+  const st = useBoardsStore.getState()
+  st.setCardsType([id], 'style')
+  useBoardsStore.setState(s => ({
+    groups: s.groups.map(g => (g.id === id ? { ...g, name: o.name, style: { items: o.items, from: o.from }, details: styleDetails(o.items, o.from) } : g)),
+  }))
+  markNew([id])
+  return { id }
+}
+
 /** Make a Style card from a loop strip: its look as it is now, the face its
- *  current result, set down just below the strip. Resolves the card's id,
+ *  current result, set down just below the strip. `called`: a name for the
+ *  look (left out: the strip's name and "style"). Resolves the card's id,
  *  or why not. One undo step. */
-export async function makeStyleCard(railId: string): Promise<{ id: string } | { error: string }> {
+export async function makeStyleCard(railId: string, called?: string): Promise<{ id: string } | { error: string }> {
   const nodes = useFreeNodeStore.getState().nodes
   const rail = nodes[railId]
   if (!isRail(rail)) return { error: 'Not a loop strip' }
@@ -147,23 +168,10 @@ export async function makeStyleCard(railId: string): Promise<{ id: string } | { 
     face = c.toDataURL('image/jpeg', 0.9)
   }
   const from = rail.label && rail.label !== 'Loop strip' ? rail.label : undefined
-  const name = from ? `${from} style` : 'Style'
+  const name = called?.trim() || (from ? `${from} style` : 'Style')
   const size = cardFaceSize()
   // Below the strip's left end, clear of it by half a card.
   const at = { cx: rail.x + size.w / 2, cy: rail.y + rail.height + size.h }
   useUndoCoordinator.getState().checkpoint()
-  let id: string | null
-  if (face) id = createMediaCard(at, [{ media: { url: face, type: 'image', originalName: `${name}.jpg` }, label: name }])
-  else {
-    const { createTextCard } = await import('./cardGrid')
-    id = createTextCard(at, { title: name })
-  }
-  if (!id) return { error: 'The card could not be made' }
-  const st = useBoardsStore.getState()
-  st.setCardsType([id], 'style')
-  useBoardsStore.setState(s => ({
-    groups: s.groups.map(g => (g.id === id ? { ...g, name, style: { items, from }, details: styleDetails(items, from) } : g)),
-  }))
-  markNew([id])
-  return { id }
+  return newStyleCard({ name, items, from, face, at })
 }

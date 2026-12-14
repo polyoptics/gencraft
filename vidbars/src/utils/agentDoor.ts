@@ -88,7 +88,9 @@ import { runRail, stopRail, isRailRunning } from './fx/railRun'
 import { railComboCount } from './fx/railChain'
 import { useRailRunStore } from '../store/railRunStore'
 import { cardFeed, tagsOf } from './cardBacks'
-import { dockedCards } from './filmShots'
+import { docked, dockedCards, type DockedClip } from './filmShots'
+import { makeStyleCard, styleEffects, styleOf } from './styleCard'
+import { clearShots, giveLook, lookFor, mixerHands, saveShotAsNewLook, saveShotToStyle, setShotTweak, shotSeconds } from './lookMix'
 import { getPoolContents, loadPoolDir } from '../store/poolStore'
 import { addDrawer, drawerName, moveItem, renameDrawer, stowCards, takeOutAt, toggleDrawer } from './cabinet'
 import { saveFailure, saveStripResult } from './fx/saveStrip'
@@ -2593,6 +2595,178 @@ async function runStrip(args: Json): Promise<Json> {
   return { ...out, ...(isRailRunning(id) ? { stillRunning: 'It goes on. read_loop_strip says how far it is and what has landed.' } : {}) }
 }
 
+/** A loop strip's look as a Style card, set down below the strip. One undo. */
+async function styleOfStrip(args: Json): Promise<Json> {
+  const rail = stripNamed(args.toolId)
+  await agentGlide(say(args, 'Making a Style card'), stripMid(rail))
+  const r = await makeStyleCard(rail.id, typeof args.name === 'string' ? args.name : undefined)
+  if ('error' in r) throw new Error(`${r.error}.`)
+  const g = useBoardsStore.getState().groups.find(x => x.id === r.id)
+  const look = styleOf(g)
+  return {
+    card: { id: r.id, name: g?.name ?? 'Style' },
+    effects: look ? styleEffects(look.items).filter(e => !e.off).map(e => EFFECTS[e.effect].label) : [],
+    note: 'A Style card: the strip\'s look, without its picture. Dock it with a deck of shots at a Film Look tool (read_look_mixer gives the spot) and its mixer gives the look to the shots. One undo (Ctrl+Z) takes it away.',
+  }
+}
+
+// ── The look mixer: a Film Look tool mixing a deck with Style cards ─────
+
+function mixerNamed(v: unknown) {
+  const node = useFreeNodeStore.getState().nodes[String(v ?? '')]
+  if (node?.type !== 'filmMixer') throw new Error('No Film Look tool with that id. list_tools gives them (type filmMixer); place_tool film_look makes one.')
+  const { groups, boards } = useBoardsStore.getState()
+  const d = docked(node, groups, boards)
+  return { node, clips: d.clips, styles: d.styles, film: d.shots.length > 0 }
+}
+
+type Mixer = ReturnType<typeof mixerNamed>
+const mixerMid = (m: Mixer) => ({ x: m.node.x + m.node.width / 2, y: m.node.y + m.node.height / 2 })
+
+function mixerOut(m: Mixer): Json {
+  const shots = m.node.lookMix?.shots ?? {}
+  const hands = mixerHands.get(m.node.id)
+  const seen = hands?.showing()
+  const bake = hands?.bakeState()
+  const look = (c: DockedClip) => lookFor(shots, m.styles, c.key)
+  return {
+    toolId: m.node.id,
+    ...(m.film ? { film: 'The film\'s own shot cards are docked here: this tool shows the film\'s own mixer page, which only the artist works. The look mixer comes up when what is docked is other pictures and movies.' } : {}),
+    shots: m.clips.map((c, i) => {
+      const own = Object.entries(shots[c.key]?.tweaks ?? {}).filter(([, t]) => Object.keys(t.params ?? {}).length || t.text !== undefined)
+      const secs = shotSeconds(c)
+      return {
+        n: i + 1, key: c.key, name: c.label, kind: c.gif ? 'gif' : c.kind, ...(secs != null ? { seconds: Math.round(secs * 100) / 100 } : {}),
+        look: look(c)?.name ?? null,
+        ...(own.length ? { ownSettings: Object.fromEntries(own.map(([id, t]) => [id, { ...(t.params && Object.keys(t.params).length ? { params: t.params } : {}), ...(t.text !== undefined ? { text: t.text } : {}) }])) } : {}),
+      }
+    }),
+    looks: m.styles.map(g => ({
+      cardId: g.id, name: g.name, shots: m.clips.filter(c => look(c)?.id === g.id).length,
+      effects: styleEffects(styleOf(g)!.items).map(e => {
+        const def = EFFECTS[e.effect]
+        return { id: e.id, kind: e.effect, name: def.label, params: Object.fromEntries(def.params.map(q => [q.key, e.params?.[q.key] ?? q.default])), ...(e.text ? { text: e.text } : {}), ...(e.off ? { off: true } : {}), ...(e.depth ? { under: true } : {}) }
+      }),
+    })),
+    ...(seen ? { showing: seen.key, selected: seen.selected, playing: seen.playing } : { closed: 'The mixer is not on screen now (zoomed far away, or its tool is closed): looks and settings can still be given; showing a shot and baking need it open.' }),
+    ...(bake ? { bake: bake } : {}),
+    dockAt: { x: Math.round(m.node.x), y: Math.round(m.node.y + m.node.height) },
+    note: 'A shot with no look of its own wears the first look. arrange_cards with at: dockAt sets cards touching the tool\'s foot, which docks them: a closed deck of shots by its front card, and Style cards (make_style_card). Cards touching docked cards are docked too.',
+  }
+}
+
+function readMixer(args: Json): Json {
+  const m = mixerNamed(args.toolId)
+  agentPoint(say(args, 'Reading the look mixer'), mixerMid(m))
+  return mixerOut(m)
+}
+
+/** Work in a look mixer: looks to shots, a look's settings for some shots,
+ *  saving them into the look or as a new one. Each part is one undo. */
+async function editMixer(args: Json): Promise<Json> {
+  const m0 = mixerNamed(args.toolId)
+  const id = m0.node.id
+  if (m0.film) throw new Error('The film\'s own shot cards are docked to this tool: it shows the film\'s own mixer page, which only the artist works.')
+  if (!m0.clips.length) throw new Error('No shots are docked to this Film Look tool. arrange_cards a deck of pictures or movies at the spot read_look_mixer gives (dockAt).')
+  const keysOf = (v: unknown, what: string): string[] => {
+    if (v === 'all') return m0.clips.map(c => c.key)
+    const keys = idsOf(typeof v === 'string' ? [v] : v)
+    if (!keys.length) throw new Error(`${what}: give shots, their keys from read_look_mixer or "all".`)
+    for (const k of keys) if (!m0.clips.some(c => c.key === k)) throw new Error(`${what}: no shot "${k}" is docked to this mixer. read_look_mixer gives the keys.`)
+    return keys
+  }
+  const list = (k: string) => Array.isArray(args[k]) ? (args[k] as Json[]) : []
+  // Checked before anything changes.
+  const give = list('give').map(g => {
+    const look = m0.styles.find(s => s.id === String(g.look ?? ''))
+    if (!look) throw new Error(`give: no Style card "${String(g.look)}" is docked with this deck. read_look_mixer lists the looks.`)
+    return { keys: keysOf(g.shots, 'give'), look: look.id }
+  })
+  const set = list('set').map(w => {
+    const keys = keysOf(w.shots, 'set')
+    const effect = String(w.effect ?? '')
+    const params: Record<string, number> = {}
+    for (const k of keys) {
+      const look = lookFor(m0.node.lookMix?.shots ?? {}, m0.styles, k)
+      // (A look given in this same request counts.)
+      const given = give.find(g => g.keys.includes(k))?.look
+      const card = given ? m0.styles.find(s => s.id === given) : look
+      const fx = card ? styleEffects(styleOf(card)!.items).find(e => e.id === effect) : undefined
+      if (!fx) throw new Error(`set: the look shot "${k}" wears has no effect "${effect}". read_look_mixer gives each look's effects and their ids.`)
+      const def = EFFECTS[fx.effect]
+      for (const [pk, pv] of Object.entries((w.params && typeof w.params === 'object' ? w.params : {}) as Json)) {
+        const d = def.params.find(q => q.key === pk)
+        if (!d) throw new Error(`set: ${def.label} has no setting "${pk}". Its settings: ${def.params.map(q => q.key).join(', ')}.`)
+        const n = Number(pv)
+        if (!Number.isFinite(n)) throw new Error(`set: ${pk} takes a number.`)
+        params[pk] = Math.min(d.max, Math.max(d.min, n))
+      }
+    }
+    const text = typeof w.text === 'string' ? w.text : undefined
+    if (!Object.keys(params).length && text === undefined) throw new Error('set: give params or text.')
+    return { keys, effect, params, text }
+  })
+  const clear = args.clear == null ? [] : keysOf(args.clear, 'clear')
+  const save = args.save && typeof args.save === 'object' ? args.save as Json : null
+  const saveKey = save ? keysOf(save.shot, 'save')[0] : null
+  const saveWear = save && save.wear != null ? keysOf(save.wear, 'save') : []
+  const show = args.show && typeof args.show === 'object' ? args.show as Json : null
+  const showKey = show && show.shot != null ? keysOf(show.shot, 'show')[0] : null
+  const showSel = show && show.select != null ? keysOf(show.select, 'show') : []
+  if (!give.length && !set.length && !clear.length && !save && !show) throw new Error('Nothing to change. Give give, set, clear, save or show.')
+
+  await agentGlide(say(args, 'Working in the look mixer'), mixerMid(m0))
+  for (const g of give) giveLook(id, g.keys, g.look)
+  if (set.length) useUndoCoordinator.getState().checkpoint()
+  for (const w of set) setShotTweak(id, w.keys, w.effect, { ...(Object.keys(w.params).length ? { params: w.params } : {}), ...(w.text !== undefined ? { text: w.text } : {}) })
+  if (clear.length) clearShots(id, clear)
+  let saved: Json | undefined
+  if (save && saveKey) {
+    const hands = mixerHands.get(id)
+    if (typeof save.as === 'string') {
+      // The new look's face: the mixer's picture, when it shows that shot.
+      const face = hands && hands.showing().key === saveKey ? hands.face() : null
+      const r = await saveShotAsNewLook(id, saveKey, m0.styles, { name: save.as, face, wearers: saveWear })
+      if ('error' in r) throw new Error(r.error)
+      saved = { newLook: { cardId: r.id, name: useBoardsStore.getState().groups.find(g => g.id === r.id)?.name } }
+    } else {
+      const sid = saveShotToStyle(id, saveKey, m0.styles)
+      if (!sid) throw new Error('save: that shot has no look. Dock a Style card with the deck first.')
+      saved = { updatedLook: { cardId: sid, name: m0.styles.find(g => g.id === sid)?.name } }
+    }
+  }
+  if (show) {
+    const hands = mixerHands.get(id)
+    if (!hands) throw new Error('show: the mixer is not on screen now. move_view to the Film Look tool first.')
+    if (showKey) hands.show(showKey, showSel)
+    if (typeof show.play === 'boolean') hands.play(show.play)
+  }
+  // The cards docked are read again a beat after (a new Style card lands).
+  await new Promise(r => setTimeout(r, 250))
+  return { ...mixerOut(mixerNamed(id)), ...(saved ?? {}), undo: 'Each part is one undo (Ctrl+Z).' }
+}
+
+/** Bake a look mixer's shots, or stop the bake. It goes on after this answers. */
+async function bakeMixer(args: Json): Promise<Json> {
+  const m = mixerNamed(args.toolId)
+  const hands = mixerHands.get(m.node.id)
+  if (m.film) throw new Error('The film\'s own shot cards are docked to this tool: its own mixer page bakes the film, and that is the artist\'s to start.')
+  if (!hands) throw new Error('The mixer is not on screen now. move_view to the Film Look tool first, then bake.')
+  if (args.do === 'stop') {
+    hands.stop()
+    agentPoint(say(args, 'Stopping the bake'), mixerMid(m))
+  } else {
+    if (!m.clips.length) throw new Error('No shots are docked to this Film Look tool.')
+    if (!m.styles.length) throw new Error('No look is docked with the deck: a bake would only copy the shots. Dock a Style card first.')
+    const keys = args.shots == null || args.shots === 'all' ? null : idsOf(typeof args.shots === 'string' ? [args.shots] : args.shots)
+    if (keys) for (const k of keys) if (!m.clips.some(c => c.key === k)) throw new Error(`No shot "${k}" is docked to this mixer. read_look_mixer gives the keys.`)
+    await agentGlide(say(args, `Baking ${keys ? keys.length : m.clips.length} shot${(keys ? keys.length : m.clips.length) === 1 ? '' : 's'}`), mixerMid(m))
+    if (!hands.bake(keys)) throw new Error('A bake is already running here. read_look_mixer says how far it is; do: stop stops it.')
+  }
+  await new Promise(r => setTimeout(r, 400))
+  return { ...mixerOut(mixerNamed(m.node.id)), note: 'The bake goes on: read_look_mixer says how far it is. The finished shots land as cards below the Film Look tool, one undo each bake.' }
+}
+
 // ── Prompts: Card Prompts and the Prompt Pad ────────────────────────────
 
 function promptsNamed(v: unknown) {
@@ -3329,7 +3503,8 @@ const OPS: Record<string, (args: Json) => Json | Promise<Json>> = { list: listCa
   blocksEdit: editBlocks, copy: copyCards, style: pasteStyle, boardRead: readBoard, boardEdit: editBoard,
   poolRead: readPool,
   promptsRead: readPrompts, promptsEdit: editPrompts,
-  stripRead: readStrip, stripEdit: editStrip, stripRun: runStrip,
+  stripRead: readStrip, stripEdit: editStrip, stripRun: runStrip, stripStyle: styleOfStrip,
+  mixRead: readMixer, mixEdit: editMixer, mixBake: bakeMixer,
   viewerRead: readViewer, viewerShow: showInViewer,
   cutRead: readCut, cutEdit: editCut, cutPicks: picksDeck,
   fxList: listEffects, fxRead: readEffects, fxAdd: addEffects, fxEdit: editEffects, fxSave: saveEffects,

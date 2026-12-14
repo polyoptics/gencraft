@@ -14,7 +14,8 @@ import { saveCanvasImage } from '../../utils/saveImage'
 import { diskFileUrl } from '../../utils/diskUrl'
 import { cardFaceSize, createMediaCard } from '../../utils/cardGrid'
 import { markNew } from '../../utils/newCards'
-import { setStyleItems, styleEffects, styleOf, tweakedItems, type StyleTweaks } from '../../utils/styleCard'
+import { styleEffects, styleOf, tweakedItems } from '../../utils/styleCard'
+import { clearShots, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak } from '../../utils/lookMix'
 
 /** The LOOK MIXER (Brian 2026-11-13: "a general mix-all tool, centered
  *  around using the looks, modifying the settings, and applying them across
@@ -167,54 +168,21 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m?.frame])
 
-  // ── Writing what the shots wear ──
-  const write = (fn: (s: Shots) => Shots) => {
-    const node = useFreeNodeStore.getState().nodes[nodeId]
-    if (!node) return
-    useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: { shots: fn({ ...(node.lookMix?.shots ?? {}) }) } })
-  }
+  // ── Writing what the shots wear (utils/lookMix: the connector writes
+  // through the same) ──
   const checkpoint = () => useUndoCoordinator.getState().checkpoint()
-  const giveLook = (styleId: string) => {
-    checkpoint()
-    write(s => { for (const k of selected) s[k] = { ...s[k], style: styleId }; return s })
-  }
-  const setTweak = (effectId: string, change: { key: string; v: number } | { text: string } | null) => write(s => {
-    for (const k of selected) {
-      const tw: StyleTweaks = { ...(s[k]?.tweaks ?? {}) }
-      const t = { ...tw[effectId] }
-      if (change === null) delete tw[effectId]
-      else if ('text' in change) tw[effectId] = { ...t, text: change.text }
-      else tw[effectId] = { ...t, params: { ...t.params, [change.key]: change.v } }
-      s[k] = { ...s[k], tweaks: tw }
-    }
-    return s
-  })
-  const resetParam = (effectId: string, key: string) => {
-    checkpoint()
-    write(s => {
-      for (const k of selected) {
-        const tw = { ...(s[k]?.tweaks ?? {}) }
-        const p = { ...tw[effectId]?.params }
-        delete p[key]
-        tw[effectId] = { ...tw[effectId], params: p }
-        s[k] = { ...s[k], tweaks: tw }
-      }
-      return s
-    })
-  }
-  const clearShot = () => {
-    checkpoint()
-    write(s => { for (const k of selected) s[k] = { ...s[k], tweaks: {} }; return s })
-  }
-  const saveToStyle = () => {
+  const giveLook = (styleId: string) => giveLookTo(nodeId, selected, styleId)
+  const setTweak = (effectId: string, change: { key: string; v: number } | { text: string } | null) =>
+    setShotTweak(nodeId, selected, effectId, change === null ? null : 'text' in change ? { text: change.text } : { params: { [change.key]: change.v } })
+  const resetParam = (effectId: string, key: string) => resetShotParam(nodeId, selected, effectId, key)
+  const clearShot = () => clearShots(nodeId, selected)
+  const saveToStyle = () => { if (clip) saveShotToStyle(nodeId, clip.key, styles) }
+  /** The picture shown now, small, as a new look's face. */
+  const faceNow = () => (canvas && canvas.width > 0 ? downsized(canvas, 1024) : null)
+  const saveAsNew = () => {
     if (!clip || !current) return
-    const look = styleOf(current)
-    if (!look) return
-    checkpoint()
-    const mine = shots[clip.key]?.tweaks
-    setStyleItems(current.id, tweakedItems(look.items, mine))
-    // These are the look's own now: the shot no longer differs from it.
-    write(s => { s[clip.key] = { ...s[clip.key], tweaks: {} }; return s })
+    // Named after the look it came from ("Film look 2"); the card is renamed like any card.
+    void saveShotAsNewLook(nodeId, clip.key, styles, { face: faceNow(), wearers: selected })
   }
 
   // ── Selecting shots ──
@@ -280,6 +248,33 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     setBake({ text: `${made.length} made${failed ? `, ${failed} failed: ${lastError}` : ''}${stopped ? ' (stopped)' : ''}`, stop: false })
     window.setTimeout(() => setBake(null), failed ? 12000 : 5000)
   }
+
+  // ── Lent to the connector while the mixer is open (utils/lookMix) ──
+  const hands = useRef({ runBake, clips, bake, selected, i, playing, faceNow, goTo })
+  hands.current = { runBake, clips, bake, selected, i, playing, faceNow, goTo }
+  useEffect(() => {
+    mixerHands.set(nodeId, {
+      bake: keys => {
+        const h = hands.current
+        if (h.bake && !/made/.test(h.bake.text)) return false
+        void h.runBake(keys ? h.clips.filter(c => keys.includes(c.key)) : h.clips)
+        return true
+      },
+      stop: () => { bakeStop.current = true; setBake(b => (b ? { ...b, stop: true } : b)) },
+      bakeState: () => { const b = hands.current.bake; return b ? { text: b.text, running: !/made/.test(b.text) } : null },
+      show: (key, select) => {
+        const h = hands.current
+        const k = h.clips.findIndex(c => c.key === key)
+        if (k < 0) return
+        h.goTo(k, true)
+        setSel(new Set(select?.length ? select : []))
+      },
+      play: on => setPlaying(on),
+      showing: () => { const h = hands.current; return { key: h.clips[h.i]?.key ?? null, selected: [...h.selected], playing: h.playing } },
+      face: () => hands.current.faceNow(),
+    })
+    return () => { mixerHands.delete(nodeId) }
+  }, [nodeId])
 
   // ── The look's settings, for the side panel ──
   const look = styleOf(current ?? undefined)
@@ -408,6 +403,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
           </div>
           <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
             <button style={btn} disabled={!look} title="Make this shot's settings the look's own, for every shot that wears it" onClick={saveToStyle}>Save to the Style card</button>
+            <button data-look-mixer-save-new style={btn} disabled={!look} title="Keep this shot's settings as a new look: a Style card of its own, docked beside this one. The look it came from stays as it is" onClick={saveAsNew}>Save as a new look</button>
             <button style={btn} title="Back to the look as it is on its Style card" onClick={clearShot}>Clear changes</button>
             <button style={btn} title="Select every shot, so changes go to all of them" onClick={() => setSel(new Set(clips.map(c => c.key)))}>All shots</button>
           </div>

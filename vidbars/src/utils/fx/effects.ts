@@ -397,7 +397,7 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
         src, under: under ?? src, sil: L.outline, ink: L.inside, pap: L.paper, pen: L.pencil,
         inkC: hexRgb(L.colors.ink), papC: hexRgb(L.colors.paper), hue: hexRgb(L.colors.pencil), graph: hexRgb(L.colors.graphite),
         cs: L.colors.pencil_tint, show: Math.round(p.show),
-        strength: m.strength, pencilK: m.pencil, inkK: m.ink, curve: 1 / Math.max(0.25, m.weight),
+        strength: m.strength, insideK: m.inside ?? 1, pencilK: m.pencil, inkK: m.ink, curve: 1 / Math.max(0.25, m.weight),
         dark: m.dark, tintAmt: m.tint, tintValue: 0.45, light: m.light,
       })
       e.release(under)
@@ -412,7 +412,11 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
     blurb: 'Mixes the film outline’s layers live',
     needs: ['lines'],
     params: [
-      P('strength', 'Line strength', 0, 2, 0.01, 1), P('pencil', 'Pencil', 0, 2, 0.01, 1), P('ink', 'Ink', 0, 2, 0.01, 1),
+      P('strength', 'Line strength', 0, 2, 0.01, 1),
+      // The mixer's "inside lines" beside its "outline" (mixer_bake interior /
+      // subject): the lines inside the body, as a share of the line strength.
+      P('inside', 'Inside lines', 0, 4, 0.01, 1),
+      P('pencil', 'Pencil', 0, 2, 0.01, 1), P('ink', 'Ink', 0, 2, 0.01, 1),
       P('weight', 'Line weight', 0.25, 4, 0.01, 1), P('dark', 'Ink darkness', -1, 1, 0.01, 0),
       P('tint', 'Ink to colour', 0, 1, 0.01, 0), P('light', 'Highlights', 0, 2, 0.01, 1),
     ],
