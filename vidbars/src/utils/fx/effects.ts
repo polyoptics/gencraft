@@ -611,3 +611,23 @@ export const EFFECT_GROUPS: { id: string; title: string; note: string; kinds: Ef
   { id: 'drawlight', title: 'Draw: light and paint', note: 'Drawn by the tool: a second or two for each change', kinds: ['filmcel', 'relight', 'formlight', 'bglayout', 'bgwash'] },
   { id: 'mix', title: 'Mix a drawing', note: 'Instant. Re-mixes a drawing', kinds: ['linemix', 'shademix'] },
 ]
+
+/** What KIND of card an effect is, as the strip reads left to right: the
+ *  word written on every card of the kind, the one colour they all wear
+ *  (colour says the kind and nothing else: Brian 2026-12-14, "a heap of
+ *  random different colors", "I can't tell a mixed card from a drawing
+ *  card"), the step it is on a strip, and how long a change takes. */
+export interface EffectFamily { id: 'find' | 'draw' | 'mix' | 'finish'; word: string; color: string; step: number; does: string; speed: string }
+export const EFFECT_FAMILIES: EffectFamily[] = [
+  { id: 'find', word: 'FIND', color: '#7fd1a8', step: 1, does: 'what is in the picture', speed: 'Takes a moment' },
+  { id: 'draw', word: 'DRAW', color: '#f08a5d', step: 2, does: 'lines, shading and paint, from what was found', speed: 'A few seconds a change' },
+  { id: 'mix', word: 'MIX', color: '#6cc4f5', step: 3, does: 'the drawings', speed: 'Instant' },
+  { id: 'finish', word: 'FINISH', color: '#f2c94b', step: 4, does: 'light, colour and blends over the picture', speed: 'Instant' },
+]
+const FAMILY_OF_GROUP: Record<string, EffectFamily['id']> = { light: 'finish', stylize: 'finish', blend: 'finish', find: 'find', drawlines: 'draw', drawlight: 'draw', mix: 'mix' }
+const FAMILY_BY_KIND = new Map<EffectKind, EffectFamily>()
+for (const g of EFFECT_GROUPS) {
+  const f = EFFECT_FAMILIES.find(x => x.id === FAMILY_OF_GROUP[g.id])!
+  for (const k of g.kinds) { FAMILY_BY_KIND.set(k, f); EFFECTS[k].color = f.color }
+}
+export const effectFamily = (k: EffectKind): EffectFamily => FAMILY_BY_KIND.get(knownKind(k)) ?? EFFECT_FAMILIES[3]

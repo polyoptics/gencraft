@@ -25,7 +25,7 @@ import { isAuxKind, useAuxStore } from '../../utils/fx/aiEffects'
 import { motionDrawAll, useClipMotion } from '../../utils/fx/clipMotion'
 import { CARD_STRIP_PREFIX } from '../../utils/fx/cardStrips'
 import { useUndoCoordinator } from '../../store/undoCoordinator'
-import { EFFECTS, EFFECT_GROUPS, effectKindOf, effectParams, type EffectKind, type ParamDef } from '../../utils/fx/effects'
+import { EFFECTS, EFFECT_GROUPS, effectFamily, effectKindOf, effectParams, type EffectKind, type ParamDef } from '../../utils/fx/effects'
 import { soloedElsewhere, toggleEffectOff, toggleEffectSolo } from '../../utils/fx/effectToggles'
 import { startEffectDragOut } from '../../utils/fx/effectDragOut'
 import { paramHelp } from '../../utils/fx/paramHelp'
@@ -64,13 +64,10 @@ const ClipDrawChip: React.FC<{ id: string; node: FreeNodeData; kind: EffectKind;
       onPointerDown={e => { if (e.button === 0) e.stopPropagation() }}
       onDoubleClick={stop}
       onClick={e => { e.stopPropagation(); motionDrawAll(key, !m.drawAll) }}
-      style={toggleStyle(u, all ? 'rgba(140,190,255,0.9)' : m.drawAll ? `conic-gradient(rgba(140,190,255,0.9) ${share * 360}deg, rgba(255,255,255,0.12) 0)` : 'rgba(255,255,255,0.12)',
-        all ? '#0b1424' : 'rgba(255,255,255,0.8)')}
+      style={{ ...toggleStyle(u, all ? '#fff' : PILL_OFF, all ? '#14151c' : PILL_OFF_FG), position: 'relative', overflow: 'hidden' }}
     >
-      <svg width={5 * u} height={5 * u} viewBox="0 0 10 10" aria-hidden style={{ pointerEvents: 'none' }}>
-        <rect x="0.8" y="1.5" width="8.4" height="7" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
-        <path d="M3.4 1.5 V8.5 M6.6 1.5 V8.5" stroke="currentColor" strokeWidth="1" />
-      </svg>
+      {m.drawAll && !all && <span style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${share * 100}%`, background: 'rgba(255,255,255,0.45)', pointerEvents: 'none' }} />}
+      <span style={{ position: 'relative', pointerEvents: 'none' }}>Clip</span>
     </button>
   )
 }
@@ -89,6 +86,10 @@ const FACE_HEIGHT_U = 128
 /** A Segment card's rows (one size, in a box that scrolls) and its art
  *  panel (fixed, so the phrases get the rest of the face), in u. */
 const SEG_ROW_U = 9
+/** The state band under the art of a card that draws or reads a drawing, in u. */
+const STATE_U = 9
+/** The bar across the top: the kind's word and the card's buttons, in u. */
+const BAR_U = 11
 const SEG_ART_U = 14
 
 /** The wheel over a box that has more than it shows scrolls the box; over
@@ -107,12 +108,15 @@ const RESET_ALL = '__reset_all'
  *  resizable. */
 const CONTROL_Z = 20
 
-/** The on/off and solo buttons: small round chips at the card's scale. */
+/** The card's buttons: words, on the kind's colour bar. The word never
+ *  changes; lit or unlit says the state. */
 const toggleStyle = (u: number, bg: string, fg: string): React.CSSProperties => ({
-  width: 8 * u, height: 8 * u, padding: 0, borderRadius: '50%', border: `${0.4 * u}px solid rgba(255,255,255,0.3)`,
-  background: bg, color: fg, fontSize: 5 * u, fontWeight: 700, lineHeight: 1, cursor: 'pointer',
-  display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'inherit',
+  height: 7.5 * u, padding: `0 ${2.4 * u}px`, borderRadius: 2.2 * u, border: 'none',
+  background: bg, color: fg, fontSize: 5.4 * u, fontWeight: 700, lineHeight: 1, cursor: 'pointer',
+  display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'inherit', flex: '0 0 auto',
 })
+const PILL_OFF = 'rgba(12,13,19,0.55)'
+const PILL_OFF_FG = 'rgba(255,255,255,0.78)'
 
 /** `hex` mixed into FACE_GROUND by `t` (0..1), as a flat rgb() colour. */
 function mixIntoGround(hex: string, t: number): string {
@@ -179,13 +183,16 @@ export const EffectTileBody: React.FC<{
 }> = ({ node, id, updateFreeNode, read }) => {
   const kind = effectKindOf(node)
   const def = EFFECTS[kind]
+  const fam = effectFamily(kind)
   const params = effectParams(kind, node.effect?.params)
   const stripKey = useFxStore(s => s.byNode[id])
   const strip = useFxStore(s => (stripKey ? s.strips[stripKey] : undefined))
   /** "Computing depth…", or why a model / tool result is missing. */
   const auxNote = useAuxStore(s => s.byStep[id] ?? '')
   /** The worker is drawing for this card, or about to (a lit dot on the face). */
-  const drawing = useAuxStore(s => !!s.busy[id])
+  const busy = useAuxStore(s => s.busy[id])
+  const drawing = !!busy
+  const tone = useAuxStore(s => s.tone[id] ?? '')
   /** A drawing card on a strip whose clip (a video or GIF) has been played,
    *  stepped or drawn: a change to it is drawn again on every frame, not
    *  on one picture. Its note line says so while it has nothing else to
@@ -279,7 +286,10 @@ export const EffectTileBody: React.FC<{
   // is left under it and scroll too, so nothing is pushed off the card
   // and nothing on the face moves as rows are added.
   const seg = kind === 'segment'
-  const rowH = seg ? SEG_ROW_U : n > 5 ? Math.max(7, (96 - (n - 1)) / n) : 14
+  const rowH = seg ? SEG_ROW_U : n > 5 ? Math.max(5.5, ((def.needs ? 88 : 90) - (n - 1)) / n) : 14
+  /** A card with many dials and a state band: the band stands where the
+   *  sliver of art was, so every dial still fits the face. */
+  const noArt = !!def.needs && n > 5 && !seg
   const rowGap = seg || n > 5 ? 1 : 2
   const rowFont = n > 5 || seg ? Math.min(8.5, rowH * 0.74) : 8.5
 
@@ -301,7 +311,7 @@ export const EffectTileBody: React.FC<{
   return (
     <div style={{
       flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
-      padding: 4 * u, overflow: 'hidden', lineHeight: 1.2,
+      padding: `0 ${4 * u}px ${4 * u}px`, overflow: 'hidden', lineHeight: 1.2,
       background: mixIntoGround(def.color, 0.16), color: '#fff',
       position: 'relative',
     }}>
@@ -313,46 +323,42 @@ export const EffectTileBody: React.FC<{
       {(off || muted) && (
         <div style={{ position: 'absolute', inset: 0, zIndex: CONTROL_Z - 1, background: 'rgba(10,11,18,0.55)', pointerEvents: 'none' }} />
       )}
-      <div style={{ position: 'absolute', zIndex: CONTROL_Z + 1, top: 1.5 * u, left: 1.5 * u, display: 'flex', gap: 1.2 * u }}>
+      <div data-fx-family={fam.id} title={`${fam.word}: ${fam.does}. ${fam.speed}`} style={{
+        position: 'relative', zIndex: CONTROL_Z + 1, flex: `0 0 ${BAR_U * u}px`, margin: `0 ${-4 * u}px ${2 * u}px`, padding: `0 ${3 * u}px`,
+        background: fam.color, color: '#14151c', display: 'flex', alignItems: 'center', gap: 1.4 * u,
+      }}>
+        <span style={{ fontSize: 7 * u, fontWeight: 800, letterSpacing: 0.6 * u, flex: '1 1 auto', minWidth: 0, whiteSpace: 'nowrap' }}>{fam.word}</span>
         <button
           type="button" data-fx-onoff={off ? 'off' : 'on'}
-          title={off ? 'Switched off — click to switch on' : 'Switch this effect off'}
+          title={off ? 'Switched off. Click to switch on' : 'Switch this card off'}
           onPointerDown={e => { if (e.button === 0) e.stopPropagation() }}
           onDoubleClick={stop}
           onClick={e => { e.stopPropagation(); toggleEffectOff(id) }}
-          style={toggleStyle(u, off ? 'rgba(255,255,255,0.12)' : 'rgba(120,220,140,0.85)', off ? 'rgba(255,255,255,0.55)' : '#0b1a10')}
-        >⏻</button>
+          style={toggleStyle(u, off ? PILL_OFF : '#fff', off ? PILL_OFF_FG : '#14151c')}
+        >On</button>
         <button
           type="button" data-fx-solo={solo ? 'on' : 'off'}
-          title={solo ? 'Soloed — click to clear' : 'Solo: only this effect runs'}
+          title={solo ? 'Soloed. Click to clear' : 'Solo: only this card runs'}
           onPointerDown={e => { if (e.button === 0) e.stopPropagation() }}
           onDoubleClick={stop}
           onClick={e => { e.stopPropagation(); toggleEffectSolo(id) }}
-          style={toggleStyle(u, solo ? 'rgba(255,205,80,0.95)' : 'rgba(255,255,255,0.12)', solo ? '#1a1404' : 'rgba(255,255,255,0.7)')}
-        >S</button>
-        {/* ↑: drag out a copy — into a row, under an effect as its
-            input, onto another strip or a card (utils/fx/effectDragOut). */}
+          style={toggleStyle(u, solo ? '#fff' : PILL_OFF, solo ? '#14151c' : PILL_OFF_FG)}
+        >Solo</button>
+        {/* Drag out a copy: into a row, under a card as its input, onto
+            another strip or a card (utils/fx/effectDragOut). */}
         <button
           type="button" data-fx-drag-out
-          title="Drag out a copy of this effect — into a row, under an effect as its input, onto another strip or a card"
+          title="Drag from here to pull out a copy of this card"
           onPointerDown={e => startEffectDragOut(e, id)}
           onClick={stop}
           onDoubleClick={stop}
-          style={{ ...toggleStyle(u, 'rgba(0,0,0,0.45)', 'rgba(255,255,255,0.8)'), cursor: 'grab' }}
-        >
-          {/* The picture cards' drag-out arrow (DragOutGrip). */}
-          <svg width={6 * u} height={6 * u} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" style={{ pointerEvents: 'none' }}>
-            <path d="M12 15V3" />
-            <path d="M7 8l5-5 5 5" />
-            <path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
-          </svg>
-        </button>
+          style={{ ...toggleStyle(u, PILL_OFF, PILL_OFF_FG), cursor: 'grab' }}
+        >Copy</button>
         <ClipDrawChip id={id} node={node} kind={kind} u={u} />
       </div>
       {/* ── Art: the glyph on a flat tint. Static on purpose — the result
               is on the picture. Takes whatever height the rows leave. ── */}
-      <div style={{
+      {!noArt && <div style={{
         flex: seg ? `0 0 ${SEG_ART_U * u}px` : '1 1 0', minHeight: seg ? 0 : (n > 5 ? 6 : 16) * u, position: 'relative', overflow: 'hidden',
         borderRadius: 5 * u, background: mixIntoGround(def.color, 0.3),
         border: `${0.4 * u}px solid rgba(255,255,255,0.07)`,
@@ -361,9 +367,18 @@ export const EffectTileBody: React.FC<{
         // when five sliders leave it short.
         containerType: 'size',
       }}>
+        {/* Drawing: the card's colour rises up the panel, over and over,
+            until the drawing lands. Lies under the glyph and moves nothing. */}
+        {busy === 'drawing' && !off && (
+          <div data-fx-rise style={{
+            position: 'absolute', left: 0, right: 0, bottom: 0, height: '100%', transformOrigin: 'bottom',
+            background: `linear-gradient(${def.color}, ${def.color}99)`, animation: 'fx-rise 1.6s ease-in-out infinite', pointerEvents: 'none',
+          }} />
+        )}
         <div style={{
+          position: 'relative', opacity: busy === 'waiting' ? 0.35 : 1,
           fontSize: `min(${30 * u}px, ${hint ? `calc((100cqh - ${8.5 * u}px) * 0.85)` : '85cqh'})`,
-          lineHeight: 1, color: def.color, textShadow: shadow,
+          lineHeight: 1, color: busy === 'drawing' ? '#fff' : def.color, textShadow: shadow,
         }}>{def.glyph}</div>
         {hint && (
           <div style={{
@@ -380,7 +395,7 @@ export const EffectTileBody: React.FC<{
             CONTROL_Z lifts the marks over the nw resize corner the way it
             lifts the rows. */}
         {(strip?.running || error || drawing) && (
-          <div style={{ position: 'absolute', zIndex: CONTROL_Z, top: 1.5 * u, left: 36 * u, display: 'flex', gap: 1.5 * u, fontSize: 7 * u, lineHeight: 1 }}>
+          <div style={{ position: 'absolute', zIndex: CONTROL_Z, top: 1.5 * u, left: 2 * u, display: 'flex', gap: 1.5 * u, fontSize: 7 * u, lineHeight: 1 }}>
             {/* VS15 keeps the warning sign a text glyph, not an emoji. */}
             {error && <span title={error} style={{ color: '#ff9b9b', textShadow: shadow }}>{'⚠︎'}</span>}
             {/* Lies over the art, so it coming and going moves nothing. */}
@@ -391,7 +406,31 @@ export const EffectTileBody: React.FC<{
             {strip?.running && <span title="Working…" style={{ opacity: 0.7 }}>…</span>}
           </div>
         )}
-      </div>
+      </div>}
+
+      {/* ── State, in words, on every card that draws or reads a drawing.
+              Always there and one size, so a change of state moves nothing. ── */}
+      {def.needs && (() => {
+        const st = off || muted ? { word: off ? 'Switched off' : 'Muted by a solo', bg: 'rgba(255,255,255,0.08)', fg: 'rgba(255,255,255,0.6)' }
+          : !hasPicture && !node.railDock ? { word: 'No picture yet', bg: 'rgba(255,255,255,0.08)', fg: 'rgba(255,255,255,0.6)' }
+          : busy === 'drawing' ? { word: 'Drawing…', bg: def.color, fg: '#14151c' }
+          : busy === 'waiting' ? { word: 'Waiting its turn', bg: 'rgba(255,255,255,0.14)', fg: 'rgba(255,255,255,0.8)' }
+          : tone === 'error' || error ? { word: 'Could not draw', bg: '#b3262d', fg: '#fff' }
+          : tone === 'need' ? { word: 'Needs a card', bg: 'rgb(255, 184, 48)', fg: '#1a1404' }
+          : { word: '✓ Ready', bg: 'rgba(120,220,140,0.22)', fg: 'rgb(150,235,170)' }
+        return (
+          <div data-fx-state={st.word} title={note || error || undefined} style={{
+            flex: `0 0 ${STATE_U * u}px`, marginTop: noArt ? 0 : u, borderRadius: 2.5 * u, color: st.fg, position: 'relative',
+            background: st.word === 'Drawing…' ? 'rgba(255,255,255,0.14)' : st.bg,
+            display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 6.5 * u, fontWeight: 700, letterSpacing: 0.3 * u,
+            whiteSpace: 'nowrap', overflow: 'hidden',
+          }}>
+            {/* Drawing: the band fills from the left, over and over. */}
+            {st.word === 'Drawing…' && <div style={{ position: 'absolute', inset: 0, transformOrigin: 'left', background: st.bg, animation: 'fx-fill 1.6s ease-in-out infinite' }} />}
+            <span style={{ position: 'relative' }}>{st.word}</span>
+          </div>
+        )
+      })()}
 
       {/* ── Name: a title that is a native picker. The select is laid
               invisibly over the visible name — a visible select sizes
@@ -451,10 +490,10 @@ export const EffectTileBody: React.FC<{
           note coming and going ("Computing hatching…") shifts nothing. */}
       {def.needs && (
         <div data-fx-note title={note === clipNote && note ? `${note}. Colour, glow and the mix cards stay quick` : note} style={{
-          fontSize: 5.5 * u, opacity: 0.75, textAlign: 'center', marginTop: 0.5 * u, flex: '0 0 auto',
+          fontSize: 6 * u, opacity: 0.9, textAlign: 'center', marginTop: 0.5 * u, flex: '0 0 auto',
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textShadow: shadow,
           // The clip warning in the drawing dot's amber, so it reads as one.
-          color: !auxNote && clipNote ? 'rgb(255, 200, 96)' : undefined,
+          color: tone === 'error' ? '#ff9b9b' : tone === 'need' || (!auxNote && clipNote) ? 'rgb(255, 200, 96)' : undefined,
         }}>{note || '\u00a0'}</div>
       )}
 
@@ -548,7 +587,7 @@ export const EffectTileBody: React.FC<{
                 cursor: 'ew-resize', touchAction: 'none',
               }}
             >
-              <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${frac * 100}%`, background: `${def.color}8c`, pointerEvents: 'none' }} />
+              <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${frac * 100}%`, background: 'rgba(255,255,255,0.2)', pointerEvents: 'none' }} />
               {/* The default: a faint tick, so where "reset" goes is always
                   in sight. */}
               <div style={{ position: 'absolute', top: '18%', bottom: '18%', left: `${defFrac * 100}%`, width: 0.6 * u, marginLeft: -0.3 * u, background: 'rgba(255,255,255,0.42)', borderRadius: 0.3 * u, pointerEvents: 'none' }} />
