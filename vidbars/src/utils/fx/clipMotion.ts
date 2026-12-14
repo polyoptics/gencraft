@@ -102,7 +102,7 @@ let diskDb: Promise<IDBDatabase | null> | null = null
 function disk(): Promise<IDBDatabase | null> {
   diskDb ??= new Promise(resolve => {
     try {
-      const rq = indexedDB.open('vidbars-motion-frames', 1)
+      const rq = indexedDB.open('vidbars-motion-frames-2', 1)
       rq.onupgradeneeded = () => { rq.result.createObjectStore('frames') }
       rq.onsuccess = () => resolve(rq.result)
       rq.onerror = () => resolve(null)

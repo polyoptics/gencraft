@@ -59,7 +59,12 @@ export function clipChunks(first: number, end: number, n: number): ClipChunkPlan
   const out: ClipChunkPlan[] = []
   for (let start = first; start < end; start += size) {
     const count = Math.min(size, end - start)
-    out.push({ start, count, lo: Math.max(0, start - OVERLAP), hi: Math.min(n, start + count + OVERLAP) })
+    // The extra frames never reach past the part that plays: a trimmed clip is a shot of a
+    // longer film, and what lies beyond its in and out points is ANOTHER shot. Drawn in one
+    // sequence with it, Segment looked for its subject on the neighbour's first frame and the
+    // tracking ran across the cut: a shot came out with no mask at all (seen 2026-12-14, a
+    // boot close-up between a wide and a walk).
+    out.push({ start, count, lo: Math.max(first, 0, start - OVERLAP), hi: Math.min(end, n, start + count + OVERLAP) })
   }
   return out
 }
