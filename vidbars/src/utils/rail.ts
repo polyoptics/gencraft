@@ -139,6 +139,7 @@ export const RAIL_GEOM = {
   // width — the strip opens with room for a full card in every column.
   emptyH: 280,
   needH: 40,        // an empty input spot under an effect card ("needs depth")
+  madeH: 135,       // the picture over an effect card on the strip's own row: what that card made
   /** How far the tray's output overlaps the bottom of its preview. */
   trayOverlap: 10,
   rowGap: 26,       // between the strip's row and a look row, and between look rows
@@ -169,6 +170,9 @@ export interface RailColumn {
    *  under the card for each it has not been given (what to drop there). */
   takes?: RailInput[]
   needSpots?: { need: RailInput; box: Rect }[]
+  /** Card columns on the strip's own row: where the picture of what the
+   *  card made sits, between its header and the card. */
+  made?: Rect
 }
 
 export interface RailLayout {
@@ -320,7 +324,9 @@ export function railLayout(rail: FreeNodeData, members: Map<string, FreeNodeData
 
   /** An effect card's column: the card, under it its inputs as a cascade,
    *  then a spot for each input it takes and has not been given. */
-  const cardColumn = (slot: RailSlot, cards: FreeNodeData[], x: number, rowTop: number, bodyTop: number): RailColumn => {
+  const cardColumn = (slot: RailSlot, cards: FreeNodeData[], x: number, rowTop: number, top: number, withMade = false): RailColumn => {
+    const made = withMade ? { x, y: top, width: cardW, height: g.madeH * u } : undefined
+    const bodyTop = made ? top + (g.madeH + g.gap * 0.5) * u : top
     const card = cards[0]
     const takes = inputsTaken(card)
     const inputs = cards.slice(1)
@@ -338,7 +344,7 @@ export function railLayout(rail: FreeNodeData, members: Map<string, FreeNodeData
       head: { x, y: rowTop, width: cardW, height: g.headH * u },
       bodyTop, bodyBottom: Math.max(bodyTop + g.cardH * u, y - g.gap * 0.4 * u),
       cards: [{ id: card.id, order: 0, x, y: bodyTop, width: cardW, height: g.cardH * u }, ...inBoxes],
-      empty: false, takes, needSpots,
+      empty: false, takes, needSpots, made,
     }
   }
 
@@ -347,7 +353,7 @@ export function railLayout(rail: FreeNodeData, members: Map<string, FreeNodeData
     const cards = members?.get(slot.id) ?? []
     if (slot.kind === 'card') {
       if (!cards[0]) continue                 // its card left; the slot is moot
-      columns.push(cardColumn(slot, cards, x, rowTop, bodyTop))
+      columns.push(cardColumn(slot, cards, x, rowTop, bodyTop, true))
     } else {
       const w = columnWidth(cards, picW)
       const boxes = cascade(cards, x, bodyTop, w, u)
