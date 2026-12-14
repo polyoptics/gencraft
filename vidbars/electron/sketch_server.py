@@ -933,6 +933,9 @@ def marks_clip(root, lclip, n_src):
     return name
 
 
+MARK_JOBS = int(os.environ.get("VIDBARS_MARK_JOBS", "10"))
+
+
 def op_marks(req):
     """Stipple or halftone where the dials' "where" says: 0 the figure (what Segment finds; nothing named: the whole
     picture), 1 the background (nothing named: the whole picture), 2 both. Comes back like a look: one multiply
@@ -1023,7 +1026,7 @@ def op_marks(req):
             shot = fields.Shot(mk)
             use = [k for k in kinds if k != "subject" or shot.has_subject]
             os.makedirs(res + ".tmp", exist_ok=True)
-            for t in range(n_src):
+            def one(t):
                 fl = shot.fields(t)
                 for i, kind in enumerate(kinds):
                     r = marks.normalize(fn(fl, kind, fl.d, marks.rng_for(look, kind, fl.d)), fl, kind) if kind in use else None
@@ -1031,6 +1034,11 @@ def op_marks(req):
                     ink = r["ink"] if r is not None else np.ones((fl.H, fl.W, 3), np.float32)
                     save_grey(os.path.join(res + ".tmp", "%04d_c%d.png" % (t, i)), crop_edge(ink, e))
                     save_grey(os.path.join(res + ".tmp", "%04d_a%d.png" % (t, i)), crop_edge(a, e))
+            # Frames in threads, as the film's own export does (tools_marks/export.py --jobs: a frame's marks
+            # depend only on that frame, so the output is the same); one at a time this was most of a shot's wait.
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(MARK_JOBS) as pool:
+                list(pool.map(one, range(n_src)))
             print("%s: %s on %s (%d frame%s)" % (look, "+".join(kinds), mclip or "the whole picture", n_src, "s" * (n_src > 1)))
         finally:
             sys.path[:] = old
