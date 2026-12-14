@@ -145,6 +145,45 @@ export function motionDrop(key: string): void {
   })
 }
 
+/** Let the still preview back (a frame was picked for it): the engine keeps
+ *  what it drew, and takes over again when it is played. */
+export function motionRest(key: string): void {
+  const e = engines.get(key)
+  if (!e) return
+  window.clearInterval(e.timer)
+  patch(key, { playing: false, drawAll: false, engaged: false })
+}
+
+/** Which frame of its clip a still preview shows, 0 (first) to 1 (last), by
+ *  the same key as its engine. Not kept between sessions. */
+export const useStillAt = create<{ at: Record<string, number> }>(() => ({ at: {} }))
+export function setStillAt(key: string, v: number): void {
+  const at = Math.max(0, Math.min(1, v))
+  useStillAt.setState(s => (s.at[key] === at ? s : { at: { ...s.at, [key]: at } }))
+}
+
+const stills = new Map<string, Promise<string | null>>()
+/** One frame of a clip as a full-size picture url: what a still preview
+ *  draws on, so judging a look does not wait for the whole clip to be drawn
+ *  (a video card's poster is a thumbnail, far too small to judge by).
+ *  `at` 0..1 through the part that plays. null when it cannot be read. */
+export function clipStill(s: { video?: string; clipIn?: number; clipOut?: number; label?: string }, at = 0): Promise<string | null> {
+  if (!s.video) return Promise.resolve(null)
+  const key = `${s.video}|${s.clipIn ?? ''}|${s.clipOut ?? ''}|${at.toFixed(4)}`
+  const hit = stills.get(key)
+  if (hit) return hit
+  const p = openClip({ url: s.video, clipIn: s.clipIn, clipOut: s.clipOut, label: s.label }).then(async c => {
+    if ('error' in c) return null
+    const f = Math.max(c.first, Math.min(c.end - 1, c.first + Math.round(at * (c.end - c.first - 1))))
+    const got = await c.read(f, f + 1)
+    return 'error' in got ? null : got.urls[0] ?? null
+  }).catch(() => null)
+  stills.set(key, p)
+  void p.then(u => { if (!u) stills.delete(key) })
+  while (stills.size > 200) stills.delete(stills.keys().next().value!)
+  return p
+}
+
 /** Is this engine showing frames of its own (so a still preview steps aside)? */
 export const motionEngaged = (key: string): boolean => !!view(key)?.engaged
 

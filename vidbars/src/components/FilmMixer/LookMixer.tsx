@@ -8,7 +8,7 @@ import { CanvasMirror } from '../UI/CanvasMirror'
 import { EFFECTS, effectParams, knownKind, type ParamDef } from '../../utils/fx/effects'
 import { runChain, type ChainItem } from '../../utils/fx/chain'
 import { useAuxStore } from '../../utils/fx/aiEffects'
-import { MOTION_SIDE, motionAttach, motionDrawAll, motionDrop, motionPlay, motionSeek, useClipMotion } from '../../utils/fx/clipMotion'
+import { MOTION_SIDE, clipStill, motionAttach, motionDrawAll, motionDrop, motionPlay, motionRest, motionSeek, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
 import { makeClip } from '../../utils/fx/clipRun'
 import { saveCanvasImage } from '../../utils/saveImage'
 import { diskFileUrl } from '../../utils/diskUrl'
@@ -102,12 +102,36 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   // ── The picture: a moving shot through the motion engine, a still once ──
   const curKey = clip ? keyOf(nodeId, clip) : ''
   const curRef = useRef(curKey)
+  const stillAt = useStillAt(s => (curKey ? s.at[curKey] ?? 0 : 0))
+  // Played or scrubbed frames are up (false again once a still frame is picked).
+  const m0Engaged = useClipMotion(s => !!(curKey && s.byKey[curKey]?.engaged))
   curRef.current = curKey
   useEffect(() => {
     if (!clip || !currentItems) { setCanvas(null); return }
     if (moves(clip)) {
-      motionAttach(curKey, currentItems, c => { if (curRef.current === curKey) setCanvas(c) }, { showFirst: true })
-      return
+      // A moving shot shows its still frame through the look at once (one
+      // frame is seconds; the whole clip is many minutes of drawing), and
+      // its own frames from the moment it is played, scrubbed or drawn.
+      let dead = false, moved = false
+      motionAttach(curKey, currentItems, c => { if (curRef.current === curKey) { moved = true; setCanvas(c) } })
+      const had = useClipMotion.getState().byKey[curKey]
+      if (had && had.engaged && had.drawn > 0) motionSeek(curKey, had.frame)
+      // The still is one real frame of the shot (the one picked on the bar
+      // under the picture, the first by default): its poster is a thumbnail.
+      const first = currentItems[0] as Source
+      const draw = () => {
+        if (moved || useClipMotion.getState().byKey[curKey]?.engaged) return
+        void clipStill(first, stillAt).then(url => {
+          if (dead || moved || !(url || first.url)) return
+          const still: ChainItem[] = [{ ...first, url: url ?? first.url, video: undefined }, ...currentItems.slice(1)]
+          return runChain(still, MOTION_SIDE, false, { live: true }).then(r => {
+            if (!dead && !moved && r.outputs[0]) setCanvas(r.outputs[0].canvas)
+          })
+        })
+      }
+      draw()
+      const off = useAuxStore.subscribe((s, p) => { if (s.version !== p.version) draw() })
+      return () => { dead = true; off() }
     }
     // A still: rendered once per change, and again as a drawing tool's
     // result lands.
@@ -119,7 +143,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     const off = useAuxStore.subscribe((s, p) => { if (s.version !== p.version) draw() })
     return () => { dead = true; off() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [curKey, itemsSig])
+  }, [curKey, itemsSig, stillAt, m0Engaged])
 
   // Every other shot that has been played keeps its frames, following its
   // look as it changes; a shot no longer docked lets them go.
@@ -142,7 +166,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const m = useClipMotion(s => (curKey ? s.byKey[curKey] : undefined))
   const goTo = (k: number, keepSel = false) => {
     const prev = clip ? keyOf(nodeId, clip) : ''
-    if (prev) motionPlay(prev, false)
+    if (prev && useClipMotion.getState().byKey[prev]?.playing) motionPlay(prev, false)
     setIndex(k)
     if (!keepSel) setSel(new Set())
   }
@@ -153,7 +177,9 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
       const t = window.setTimeout(() => { if (i + 1 < clips.length) goTo(i + 1, true); else setPlaying(false) }, STILL_HOLD_S * 1000)
       return () => window.clearTimeout(t)
     }
-    motionPlay(curKey, playing)
+    // Only a shot that is played (or was playing) is touched: pausing one that
+    // never played would start drawing its whole clip just for being looked at.
+    if (playing || useClipMotion.getState().byKey[curKey]?.playing) motionPlay(curKey, playing)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curKey, playing])
   const lastFrame = useRef<number | null>(null)
@@ -366,17 +392,21 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
             <button data-look-mixer-play={playing ? 'on' : 'off'} style={{ ...lit(playing), width: 64, justifyContent: 'center' }} onClick={() => setPlaying(p => !p)}>{playing ? 'Pause' : 'Play'}</button>
             <button style={btn} onClick={() => goTo(Math.min(clips.length - 1, i + 1))} title="The shot after">shot ▶</button>
             <div data-look-mixer-scrub
-              title={m ? 'Click to go to a frame' : ''}
+              title={m ? 'Click to go to a frame: it is drawn through the look on its own, in seconds. Play or Draw draws the whole shot' : ''}
               onClick={e => {
                 if (!m || !clip || !moves(clip)) return
                 const r = e.currentTarget.getBoundingClientRect()
-                motionSeek(curKey, m.first + ((e.clientX - r.left) / r.width) * len)
+                const at = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
+                // A shot that is playing, or all drawn, shows its own frame there. Otherwise
+                // one frame through the look (seconds), not the whole clip (many minutes).
+                if (m.playing || m.drawn >= len) motionSeek(curKey, m.first + at * len)
+                else { setStillAt(curKey, at); motionRest(curKey) }
               }}
               style={{ flex: 1, height: 18, background: C.panel2, borderRadius: 3, position: 'relative', overflow: 'hidden', cursor: m ? 'pointer' : 'default' }}>
               {m && <div style={{ position: 'absolute', left: 0, top: 12, height: 6, width: `${(m.drawn / len) * 100}%`, background: 'rgba(140,190,255,0.35)' }} />}
-              {m && <div style={{ position: 'absolute', left: 0, top: 0, height: 12, width: `${((m.frame - m.first + 1) / len) * 100}%`, background: '#4a90c8' }} />}
+              {m && <div style={{ position: 'absolute', left: 0, top: 0, height: 12, width: `${(m.engaged ? (m.frame - m.first + 1) / len : stillAt) * 100}%`, background: '#4a90c8' }} />}
             </div>
-            <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, width: 96, textAlign: 'right' }}>{m && clip && moves(clip) ? `${m.frame - m.first + 1} / ${len}` : 'still'}</span>
+            <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, width: 96, textAlign: 'right' }}>{m && clip && moves(clip) ? `${(m.engaged ? m.frame - m.first : Math.round(stillAt * Math.max(0, len - 1))) + 1} / ${len}` : 'still'}</span>
             <button data-look-mixer-draw style={lit(!!m?.drawAll)} disabled={!m}
               title="Draw every frame of the selected shots through their looks, in the background, so they play smoothly"
               onClick={() => {

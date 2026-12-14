@@ -22,7 +22,7 @@
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useFreeNodeStore, type FreeNodeData } from '../../store/freeNodeStore'
-import { motionDrawAll, motionPlay, useClipMotion } from '../../utils/fx/clipMotion'
+import { motionDrawAll, motionPlay, motionRest, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
 import { useRailRunStore } from '../../store/railRunStore'
 import { useRailUiStore } from '../../store/railUiStore'
 import { RAIL_GEOM, RAIL_TRAY, isRail, railDropTarget, railLayout, railMembers, railRows, type RailColumn, type RailDropTarget, type RailSlot, type Rect } from '../../utils/rail'
@@ -801,6 +801,7 @@ const ViewerButton: React.FC<{ railId: string; u: number }> = ({ railId, u }) =>
 const MotionControls: React.FC<{ railId: string; u: number }> = ({ railId, u }) => {
   const key = `rail:${railId}`
   const m = useClipMotion(s => s.byKey[key])
+  const at = useStillAt(s => s.at[key] ?? 0)
   if (!m) return null
   const len = Math.max(0, m.end - m.first)
   const all = len > 0 && m.drawn >= len
@@ -835,7 +836,21 @@ const MotionControls: React.FC<{ railId: string; u: number }> = ({ railId, u }) 
         flex: '0 0 auto', width: 52 * u, height: 18 * u, lineHeight: `${18 * u}px`, borderRadius: 5 * u, background: 'rgba(20,16,14,0.72)',
         fontSize: 10 * u, fontVariantNumeric: 'tabular-nums', textAlign: 'center',
         color: m.error ? C.amber : 'rgba(255,255,255,0.85)', overflow: 'hidden', whiteSpace: 'nowrap',
-      }}>{m.error ? `${WARN} clip` : len ? `${m.frame - m.first + 1}/${len}` : '…'}</span>
+      }}>{m.error ? `${WARN} clip` : len ? `${(m.engaged ? m.frame - m.first : Math.round(at * (len - 1))) + 1}/${len}` : '…'}</span>
+      {/* Which frame the preview shows: one frame through the strip takes
+          seconds, so a look is judged here without drawing the whole clip. */}
+      <input
+        type="range" min={0} max={1} step={len > 1 ? 1 / (len - 1) : 1} value={at}
+        data-rail-still-at
+        title="Which frame of the clip the preview shows. Drag to pick one: the preview is drawn on that frame alone, so it comes up in seconds"
+        onPointerDown={stopPrimary}
+        onMouseDown={e => e.stopPropagation()}
+        onDoubleClick={stop}
+        onClick={e => e.stopPropagation()}
+        onChange={e => { setStillAt(key, Number(e.target.value)); motionRest(key) }}
+        onPointerUp={e => e.currentTarget.blur()}
+        style={{ flex: '0 0 auto', width: 90 * u, height: 18 * u, margin: 0, accentColor: '#8cbeff', cursor: 'pointer' }}
+      />
       <button
         type="button"
         data-rail-motion-draw={all ? 'done' : m.drawAll ? 'drawing' : 'off'}

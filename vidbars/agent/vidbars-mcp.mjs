@@ -763,7 +763,7 @@ const TOOLS = [
   {
     name: 'read_look_mixer',
     description: 'Read the look mixer of a Film Look tool: the shots docked to it in order (key, name, kind, seconds, the look each wears and the settings it changed for itself), its looks (the Style cards docked with the deck, each with its effects, their ids and settings), which shot it shows, how a bake is going, and dockAt: the spot where arrange_cards docks cards (a closed deck by its front card, and Style cards) to it. Read-only.',
-    inputSchema: { type: 'object', properties: { toolId: { type: 'string', description: 'The Film Look tool\'s id, from list_tools (type filmMixer).' } }, required: ['toolId'] },
+    inputSchema: { type: 'object', properties: { toolId: { type: 'string', description: 'The Film Look tool\'s id, from list_tools (type filmMixer).' }, picture: { type: 'boolean', description: 'Also give pictureUrl: what the mixer shows now, as a JPEG data url (null while it shows nothing). picture.error or picture.note say why a shot is not up yet.' } }, required: ['toolId'] },
     annotations: { readOnlyHint: true },
   },
   {

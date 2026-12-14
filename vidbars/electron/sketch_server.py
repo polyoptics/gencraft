@@ -774,6 +774,22 @@ def op_formhatch(req):
             g["parse"](dial_args(scaled_dials("look_formhatch.py", dials, kf)))
             g["init"](clip)
             D = g["D"]
+            if not g["parts"]:
+                # The segment found nothing in this shot (a wide shot with no figure to speak of): there is no
+                # form to hatch, so every layer is empty. look_formhatch's render() cannot take an empty figure
+                # (its np.max over no mattes raised "zero-size array to reduction operation maximum").
+                cdir = os.path.join(root, "clips", clip)
+                first = cv2.imread(os.path.join(cdir, sorted(os.listdir(cdir))[0]), 0)
+                blank = crop_edge(np.zeros(first.shape[:2], np.float32), edge_of(clip))
+                os.makedirs(res + ".tmp", exist_ok=True)
+                for t in range(n_src):
+                    for kk in "akbh":
+                        # a and b are the strokes' alphas (one channel); k and h their colours (three)
+                        save_grey(os.path.join(res + ".tmp", "%04d_%s.png" % (t, kk)), blank if kk in "ab" else np.dstack([blank] * 3))
+                print("formhatch: nothing found to hatch in this shot; its layers are empty")
+                os.replace(res + ".tmp", res)
+                n = len([f for f in os.listdir(res) if f.endswith("_a.png")])
+                return {"frames": [{k: os.path.join(res, "%04d_%s.png" % (i, k)) for k in "akbh"} for i in range(n)], "colors": {}}
             cx, cy, zm, axis, dark = g["tracks"]()
             light3, l2, az, el, fit = g["setup_light"](dark)
             os.makedirs(res + ".tmp", exist_ok=True)

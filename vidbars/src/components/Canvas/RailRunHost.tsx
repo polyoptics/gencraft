@@ -26,7 +26,7 @@ import { railComboAt, railFaceCombo } from '../../utils/fx/railChain'
 import { useBoardsStore } from '../../store/boardsStore'
 import { isRailRunning, unreadable } from '../../utils/fx/railRun'
 import { stripNeedsAux, useAuxStore } from '../../utils/fx/aiEffects'
-import { motionAttach, motionDrop, motionEngaged, useClipMotion } from '../../utils/fx/clipMotion'
+import { clipStill, motionAttach, motionDrop, motionEngaged, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
 
 /** Quiet time after the last change before the preview re-renders — a
  *  slider drag renders once it rests, not on every tick. */
@@ -64,7 +64,7 @@ export function RailRunHost(): null {
         const mkey = `rail:${railId}`
         motionAttach(mkey, combo?.items ?? null, canvas => store().setPreview(railId, { canvas, error: undefined, running: false }))
         const sig = (combo ? JSON.stringify(combo.items) + (stripNeedsAux(combo.items) ? `#${useAuxStore.getState().version}` : '') : '')
-          + (motionEngaged(mkey) ? '#motion' : '')
+          + (motionEngaged(mkey) ? '#motion' : '') + `#at${useStillAt.getState().at[mkey] ?? 0}`
         if (motionEngaged(mkey)) { sigs.set(railId, sig); continue }
         if (sigs.get(railId) === sig) continue
         sigs.set(railId, sig)
@@ -86,8 +86,14 @@ export function RailRunHost(): null {
           })
           // The run's own check first: runChain passes a partner it cannot
           // read, and the ghost would show a result the run then refuses.
-          void unreadable(combo.items)
-            .then(why => why ? noResult(why) : runChain(combo.items, FX_REF_SIDE, false, { live: true }))
+          // A clip's preview is drawn on one real frame of it (the one picked
+          // on the strip, the first by default), not on its thumbnail poster.
+          const subject = combo.items[0]
+          const frame = subject?.kind === 'source' && subject.video ? clipStill(subject, useStillAt.getState().at[mkey] ?? 0) : Promise.resolve(null)
+          void frame.then(url => {
+            const items = url && subject?.kind === 'source' ? [{ ...subject, url }, ...combo.items.slice(1)] : combo.items
+            return unreadable(items).then(why => why ? noResult(why) : runChain(items, FX_REF_SIDE, false, { live: true }))
+          })
             // A run that throws is a result too, or `running` never clears.
             .catch(err => noResult(String((err as Error)?.message ?? err)))
             .then(r => {
@@ -142,8 +148,10 @@ export function RailRunHost(): null {
     // (Only when one is engaged or let go: its frames tick many times a second.)
     const engagedKeys = (b: Record<string, { engaged: boolean }>) => Object.keys(b).filter(k => b[k].engaged).join(',')
     const offMotion = useClipMotion.subscribe((s, prev) => { if (s.byKey !== prev.byKey && engagedKeys(s.byKey) !== engagedKeys(prev.byKey)) check() })
+    const offAt = useStillAt.subscribe(() => check())
     return () => {
       dead = true
+      offAt()
       offNodes()
       offPosters()
       offCards()

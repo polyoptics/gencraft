@@ -33,6 +33,7 @@
 // (Brian 2026-11-18: widened for passing references out and taking results
 // back as cards, then for working on the canvas as he does.)
 
+import { useClipMotion } from './fx/clipMotion'
 import { isShut, shownFront } from './deckTree'
 import { useBoardsStore, type BoardData, type ProjectGroup } from '../store/boardsStore'
 import { useCanvasStore } from '../store/canvasStore'
@@ -2650,6 +2651,8 @@ function mixerOut(m: Mixer): Json {
     })),
     ...(seen ? { showing: seen.key, selected: seen.selected, playing: seen.playing } : { closed: 'The mixer is not on screen now (zoomed far away, or its tool is closed): looks and settings can still be given; showing a shot and baking need it open.' }),
     ...(bake ? { bake: bake } : {}),
+    // What the mixer's picture is doing with the shot on show: an error there is what the artist sees in place of the picture.
+    ...(seen ? (() => { const v = useClipMotion.getState().byKey[`mix:${m.node.id}:${seen.key}`]; return v ? { picture: { ...(v.error ? { error: v.error } : {}), ...(v.note ? { note: v.note } : {}), frame: v.frame, drawn: v.drawn } } : {} })() : {}),
     dockAt: { x: Math.round(m.node.x), y: Math.round(m.node.y + m.node.height) },
     note: 'A shot with no look of its own wears the first look. arrange_cards with at: dockAt sets cards touching the tool\'s foot, which docks them: a closed deck of shots by its front card, and Style cards (make_style_card). Cards touching docked cards are docked too.',
   }
@@ -2658,6 +2661,8 @@ function mixerOut(m: Mixer): Json {
 function readMixer(args: Json): Json {
   const m = mixerNamed(args.toolId)
   agentPoint(say(args, 'Reading the look mixer'), mixerMid(m))
+  // picture: what the mixer shows now, as the artist sees it (a JPEG data url), or null while it has nothing up.
+  if (args.picture === true) return { ...(mixerOut(m) as Record<string, Json>), pictureUrl: mixerHands.get(m.node.id)?.face() ?? null }
   return mixerOut(m)
 }
 
