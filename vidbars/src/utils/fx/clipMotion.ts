@@ -151,6 +151,8 @@ interface Engine {
   diskLook: Promise<void> | null
   /** The strip that has frames on disk written by this engine. */
   diskWrote: string
+  /** A frame asked for before the clip was open (from its first). */
+  wantRel?: number | null
   onFrame: ((c: HTMLCanvasElement) => void) | null
   drawing: boolean
   timer: number
@@ -288,6 +290,7 @@ function ensureOpen(e: Engine): Promise<void> {
     if ('error' in c) { patch(e.key, { error: c.error }); return }
     e.clip = c
     patch(e.key, { first: c.first, end: c.end, fps: c.fps, frame: c.first, error: undefined })
+    if (e.wantRel != null) { const w = e.wantRel; e.wantRel = null; motionSeek(e.key, w, true) }
   }).finally(() => { e.opening = null })
   return e.opening
 }
@@ -331,11 +334,13 @@ export function motionDrawAll(key: string, on: boolean): void {
 }
 
 /** Show frame `f` (a scrub, or stepping). */
-export function motionSeek(key: string, f: number): void {
+export function motionSeek(key: string, f: number, rel = false): void {
   const e = engines.get(key)
   const v = view(key)
-  if (!e || !v || !e.clip) return
-  const frame = Math.max(v.first, Math.min(v.end - 1, Math.round(f)))
+  if (!e) return
+  // `rel`: counted from the clip's first frame. Not open yet: gone to once it is.
+  if (!v || !e.clip) { if (rel) e.wantRel = f; return }
+  const frame = Math.max(v.first, Math.min(v.end - 1, Math.round(rel ? v.first + f : f)))
   patch(key, { frame, engaged: true })
   void show(e, frame)
   wake(e)
@@ -451,6 +456,42 @@ async function drawLoop(e: Engine): Promise<void> {
   }
 }
 
+/** One frame of the clip through the strip at `side` on its long edge (the
+ *  mixer's 100% view: the playing frames are MOTION_SIDE), from the chunk's
+ *  kept drawings. Null when it cannot be made. */
+export async function motionFrameAt(key: string, frame: number, side: number): Promise<HTMLCanvasElement | null> {
+  const e = engines.get(key)
+  if (!e) return null
+  await ensureOpen(e)
+  const clip = e.clip
+  if (!clip) return null
+  const ch = clipChunks(clip.first, clip.end, clip.n).find(c => frame >= c.start && frame < c.start + c.count)
+  if (!ch) return null
+  const items = e.items
+  const aux = stripNeedsAux(items)
+  if (aux && clip.workerId) await warmChain(items, { id: clip.workerId, start: ch.lo, count: ch.hi - ch.lo }, Math.max(clip.w, clip.h), drawSideOf(e))
+  return clipLane(async () => {
+    const got = await clip.read(ch.lo, ch.hi)
+    if ('error' in got) return null
+    if (aux) {
+      if (!clip.workerId) { got.release(); return null }
+      setClipChunk({ id: clip.workerId, start: ch.lo, count: ch.hi - ch.lo, total: clip.n, urls: got.urls })
+    }
+    try {
+      const t = frame - ch.lo
+      if (t >= got.urls.length) return null
+      const s = items[0] as Source
+      const r = await runChain([{ ...s, url: got.urls[t], video: undefined }, ...items.slice(1)], side, false, { drawSide: drawSideOf(e) })
+      forgetImage(got.urls[t])
+      for (const o of r.outputs.slice(1)) o.canvas.width = o.canvas.height = 0
+      return r.outputs[0]?.canvas ?? null
+    } finally {
+      if (aux) setClipChunk(null)
+      got.release()
+    }
+  })
+}
+
 /** Draw the frames of one chunk that need it, from `from` on (then the ones
  *  before it), while that chunk is still what is wanted next. Resolves an
  *  error, or null. */
@@ -505,7 +546,7 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
         e.frames.set(f, { sig, blob, url: kept })
         // To disk once this strip has a few frames (a dial being dragged
         // draws one frame per value and must not push out a drawn shot).
-        if (sig === e.sig) {
+        if (sig === e.sig && !e.key.includes('~')) {
           const mine = [...e.frames.entries()].filter(([, x]) => x.sig === sig)
           if (mine.length >= DISK_AFTER) {
             const put = mine.filter(([, x]) => x.url).map(([n, x]) => [n, x.url!] as [number, string])

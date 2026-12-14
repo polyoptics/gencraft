@@ -2651,7 +2651,7 @@ function mixerOut(m: Mixer): Json {
         return { id: e.id, kind: e.effect, name: def.label, params: Object.fromEntries(def.params.map(q => [q.key, e.params?.[q.key] ?? q.default])), ...(e.text ? { text: e.text } : {}), ...(e.off ? { off: true } : {}), ...(e.depth ? { under: true } : {}) }
       }),
     })),
-    ...(seen ? { showing: seen.key, selected: seen.selected, playing: seen.playing } : { closed: 'The mixer is not on screen now (zoomed far away, or its tool is closed): looks and settings can still be given; showing a shot and baking need it open.' }),
+    ...(seen ? { showing: seen.key, selected: seen.selected, playing: seen.playing, view: hands?.viewing() as unknown as Json } : { closed: 'The mixer is not on screen now (zoomed far away, or its tool is closed): looks and settings can still be given; showing a shot and baking need it open.' }),
     ...(bake ? { bake: bake } : {}),
     // What the mixer's picture is doing with the shot on show: an error there is what the artist sees in place of the picture.
     ...(seen ? (() => { const v = useClipMotion.getState().byKey[`mix:${m.node.id}:${seen.key}`]; return v ? { picture: { ...(v.error ? { error: v.error } : {}), ...(v.note ? { note: v.note } : {}), frame: v.frame, drawn: v.drawn } } : {} })() : {}),
@@ -2665,8 +2665,48 @@ function mixerOut(m: Mixer): Json {
  *  nothing: the whole window. Desktop app only. */
 async function lookAtWindow(args: Json): Promise<Json> {
   const cap = window.vidbarsDesktop?.capture
-  if (!cap) throw new Error('A picture of the window needs the VidBars desktop app (restarted since this was added).')
   const of = typeof args.of === 'string' ? args.of : ''
+  if (!cap || args.parts === true) {
+    // Without the window's own picture (or asked for the parts): the part's
+    // canvases put together as they are laid out, and what its marked pieces say.
+    const sel0 = of === 'mixer' ? '[data-look-mixer]' : /^\[data-[a-z0-9-]+(="[^"\]]*")?\]$/.test(of) ? of : ''
+    const el0 = sel0 ? document.querySelector<HTMLElement>(sel0) : null
+    if (!el0) throw new Error(sel0 ? `Nothing on screen matches ${of}.` : 'of: "mixer", or one [data-…] selector.')
+    const R = el0.getBoundingClientRect()
+    const k = Math.min(3, Math.max(0.2, (typeof args.max === 'number' ? args.max : 1400) / Math.max(1, R.width)))
+    const out = document.createElement('canvas')
+    out.width = Math.max(1, Math.round(R.width * k)); out.height = Math.max(1, Math.round(R.height * k))
+    const g = out.getContext('2d')!
+    g.fillStyle = '#101214'; g.fillRect(0, 0, out.width, out.height)
+    for (const c of [...el0.querySelectorAll('canvas'), ...(el0 instanceof HTMLCanvasElement ? [el0] : [])]) {
+      if (!c.width || !c.height) continue
+      const r = c.getBoundingClientRect(), cs = getComputedStyle(c)
+      g.save()
+      g.globalAlpha = Number(cs.opacity) || 1
+      g.globalCompositeOperation = cs.mixBlendMode === 'screen' ? 'screen' : cs.mixBlendMode === 'multiply' ? 'multiply' : 'source-over'
+      const x = (r.left - R.left) * k, y = (r.top - R.top) * k, w = r.width * k, h = r.height * k
+      const m = /inset\(([\d.]+)(px|%)? ([\d.]+)(px|%)? ([\d.]+)(px|%)? ([\d.]+)(px|%)?/.exec(cs.clipPath)
+      if (m) {
+        const v = (n: number, u: string | undefined, of_: number) => (u === '%' ? (n / 100) * of_ : n * k)
+        const t = v(+m[1], m[2], h), ri = v(+m[3], m[4], w), bo = v(+m[5], m[6], h), le = v(+m[7], m[8], w)
+        g.beginPath(); g.rect(x + le, y + t, w - le - ri, h - t - bo); g.clip()
+      }
+      try { g.drawImage(c, x, y, w, h) } catch { /* a canvas that cannot be read */ }
+      g.restore()
+    }
+    const marks: Json[] = []
+    for (const e of el0.querySelectorAll<HTMLElement>('*')) {
+      const names = e.getAttributeNames().filter(n => n.startsWith('data-'))
+      if (!names.length) continue
+      const r = e.getBoundingClientRect()
+      if (r.width < 1 || r.height < 1) continue
+      marks.push({ is: names.map(n => `${n.slice(5)}${e.getAttribute(n) ? `=${e.getAttribute(n)}` : ''}`).join(' '), at: [Math.round(r.left - R.left), Math.round(r.top - R.top), Math.round(r.width), Math.round(r.height)],
+        ...(e.children.length === 0 || e.tagName === 'BUTTON' || e.tagName === 'SELECT' ? { says: (e instanceof HTMLSelectElement ? e.selectedOptions[0]?.textContent ?? '' : e.textContent ?? '').trim().slice(0, 80) } : {}),
+        ...((e as HTMLButtonElement).disabled ? { disabled: true } : {}) })
+      if (marks.length >= 400) break
+    }
+    return { pictureUrl: out.toDataURL('image/jpeg', 0.85), size: { w: Math.round(R.width), h: Math.round(R.height) }, marks, note: 'Canvases only, put together as laid out: not the window itself (text and buttons are in marks).' }
+  }
   const sel = of === 'mixer' ? '[data-look-mixer]' : /^\[data-[a-z0-9-]+(="[^"\]]*")?\]$/.test(of) ? of : ''
   if (of && !sel) throw new Error('of: "mixer", or one [data-…] selector.')
   const el = sel ? document.querySelector(sel) : null
@@ -2741,7 +2781,8 @@ async function editMixer(args: Json): Promise<Json> {
   const showSel = show && show.select != null ? keysOf(show.select, 'show') : []
   const draw = args.draw && typeof args.draw === 'object' ? args.draw as Json : null
   const drawKeys = draw && draw.shots != null ? keysOf(draw.shots, 'draw') : null
-  if (!give.length && !set.length && !clear.length && !save && !show && !draw) throw new Error('Nothing to change. Give give, set, clear, save, show or draw.')
+  const viewAs = args.view && typeof args.view === 'object' ? args.view as Json : null
+  if (!give.length && !set.length && !clear.length && !save && !show && !draw && !viewAs) throw new Error('Nothing to change. Give give, set, clear, save, show, draw or view.')
 
   await agentGlide(say(args, 'Working in the look mixer'), mixerMid(m0))
   for (const g of give) giveLook(id, g.keys, g.look)
@@ -2769,6 +2810,11 @@ async function editMixer(args: Json): Promise<Json> {
     if (showKey) hands.show(showKey, showSel)
     if (typeof show.play === 'boolean') hands.play(show.play)
   }
+  if (viewAs) {
+    const hands = mixerHands.get(id)
+    if (!hands) throw new Error('view: the mixer is not on screen now. move_view to the Film Look tool first.')
+    hands.view(viewAs as unknown as Parameters<typeof hands.view>[0])
+  }
   if (draw) {
     // Not the open mixer's work: it goes on wherever the artist's view is.
     drawAhead(id, m0.clips, m0.styles, drawKeys, draw.on !== false)
@@ -2793,7 +2839,7 @@ async function bakeMixer(args: Json): Promise<Json> {
     const keys = args.shots == null || args.shots === 'all' ? null : idsOf(typeof args.shots === 'string' ? [args.shots] : args.shots)
     if (keys) for (const k of keys) if (!m.clips.some(c => c.key === k)) throw new Error(`No shot "${k}" is docked to this mixer. read_look_mixer gives the keys.`)
     await agentGlide(say(args, `Baking ${keys ? keys.length : m.clips.length} shot${(keys ? keys.length : m.clips.length) === 1 ? '' : 's'}`), mixerMid(m))
-    if (!hands.bake(keys)) throw new Error('A bake is already running here. read_look_mixer says how far it is; do: stop stops it.')
+    if (!hands.bake(keys, args.film === true)) throw new Error('A bake is already running here. read_look_mixer says how far it is; do: stop stops it.')
   }
   await new Promise(r => setTimeout(r, 400))
   return { ...mixerOut(mixerNamed(m.node.id)), note: 'The bake goes on: read_look_mixer says how far it is. The finished shots land as cards below the Film Look tool, one undo each bake.' }
@@ -3548,6 +3594,9 @@ const OPS: Record<string, (args: Json) => Json | Promise<Json>> = { list: listCa
 export function startAgentDoor(): void {
   const hot = import.meta.hot
   if (!hot) return
+  // The same requests from this page's own console (checking a build in a browser tab, where the
+  // doorway itself goes to the desktop window).
+  ;(window as unknown as { __agentDo?: unknown }).__agentDo = (op: string, args: Json = {}) => Promise.resolve(OPS[op]?.(args))
   const hello = () => hot.send('vidbars:agent-hello', { desktop: 'vidbarsDesktop' in window })
   hot.on('vidbars:agent-do', async (msg: { id: string; op: string; args?: Json; agent?: string }) => {
     let reply: Json

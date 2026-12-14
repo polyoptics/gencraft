@@ -170,7 +170,7 @@ export interface MixBake { text: string; running: boolean }
  *  shows, and its picture. Set while the mixer is on screen. */
 export interface MixerHands {
   /** Bake these shots (null: all). False when a bake is already running. */
-  bake(keys: string[] | null): boolean
+  bake(keys: string[] | null, film?: boolean): boolean
   stop(): void
   bakeState(): MixBake | null
   /** Show a shot (and select these, when given). */
@@ -179,6 +179,19 @@ export interface MixerHands {
   showing(): { key: string | null; selected: string[]; playing: boolean }
   /** The picture it shows now, as a JPEG data url, for a new look's face. */
   face(): string | null
+  /** How it is looked at and played: look B, wipe, mask, zoom, the frame, the
+   *  in and out points, loop, neighbours, the selection as a run. Only what
+   *  is given changes. */
+  view(v: MixView): void
+  viewing(): MixView
+}
+export interface MixView {
+  b?: boolean; lookB?: string; wipe?: boolean; wipeAt?: number; mask?: boolean; zoom?: number
+  /** The frame on show, from the shot's first (0). */
+  frame?: number
+  in?: number | null; out?: number | null
+  loop?: boolean; neighbours?: number; playSelection?: boolean
+  flag?: 'red' | 'amber' | 'blue' | null
 }
 
 export const mixerHands = new Map<string, MixerHands>()
