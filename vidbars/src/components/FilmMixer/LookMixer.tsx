@@ -521,6 +521,17 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   }, [sharpOf])
   const shown = sharp && sharp.of === sharpOf ? sharp.canvas : base
   useEffect(() => { if (!zoom) setPan({ x: 0, y: 0 }) }, [zoom, curKey])
+  // Screen pixels per unit of the mixer's own layout, measured off what is
+  // drawn (the mixer is scaled to its tool, and the tool by the canvas).
+  const stageRef = useRef<HTMLDivElement>(null)
+  const [px, setPx] = useState(1)
+  useEffect(() => {
+    if (!zoom) return
+    const read = () => { const el = stageRef.current; if (el && el.offsetWidth) setPx(v => { const n = el.getBoundingClientRect().width / el.offsetWidth; return Math.abs(n - v) > v * 0.005 ? n : v }) }
+    read()
+    const t = window.setInterval(read, 250)
+    return () => window.clearInterval(t)
+  }, [zoom])
   // Flags: a mark on a shot, to come back to it.
   const flagOf = (c: DockedClip) => shots[c.key]?.flag
   const setFlag = (flag: (typeof FLAGS)[number] | null) => {
@@ -717,7 +728,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
 
         {/* ── The picture and its transport ── */}
         <section style={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
-          <div data-look-mixer-stage style={{ flex: 1, minHeight: 0, position: 'relative', background: '#0a0b0c', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', containerType: 'size', cursor: wipeOn ? 'ew-resize' : zoom ? 'grab' : 'default', touchAction: 'none' }}
+          <div ref={stageRef} data-look-mixer-stage style={{ flex: 1, minHeight: 0, position: 'relative', background: '#0a0b0c', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', containerType: 'size', cursor: wipeOn ? 'ew-resize' : zoom ? 'grab' : 'default', touchAction: 'none' }}
             onPointerDown={e => {
               if (e.button !== 0 || (!wipeOn && !zoom)) return
               const stage = e.currentTarget
@@ -726,7 +737,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
               const x0 = e.clientX, y0 = e.clientY, p0 = pan
               const go = (ev: PointerEvent) => {
                 if (wipeOn && box) { const r = box.getBoundingClientRect(); setWipe(Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)))); return }
-                setPan({ x: p0.x + (ev.clientX - x0) / fit, y: p0.y + (ev.clientY - y0) / fit })
+                setPan({ x: p0.x + (ev.clientX - x0) / px, y: p0.y + (ev.clientY - y0) / px })
               }
               if (wipeOn) go(e.nativeEvent)
               const end = () => { stage.removeEventListener('pointermove', go); stage.removeEventListener('pointerup', end); stage.removeEventListener('pointercancel', end) }
@@ -737,9 +748,9 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
             {shown && shown.width > 0 && (() => {
               const ar = shown.width / shown.height
               // Fit: as big as the stage takes. Zoomed: screen pixels per picture pixel (the full-size frame's).
-              const fullW = sharp && sharp.of === sharpOf ? sharp.canvas.width : shown.width * 2
+              const fullW = (sharp && sharp.of === sharpOf ? sharp.canvas.width : shown.width * 2) / (window.devicePixelRatio || 1)
               const size: React.CSSProperties = zoom
-                ? { width: (fullW * zoom) / fit, height: (fullW * zoom) / fit / ar, flexShrink: 0, transform: `translate(${pan.x}px, ${pan.y}px)` }
+                ? { width: (fullW * zoom) / px, height: (fullW * zoom) / px / ar, flexShrink: 0, transform: `translate(${pan.x}px, ${pan.y}px)` }
                 : { width: `min(100cqw, ${ar * 100}cqh)`, height: `min(100cqh, ${100 / ar}cqw)` }
               const layer: React.CSSProperties = { position: 'absolute', inset: 0, width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', objectFit: 'fill' }
               return (
