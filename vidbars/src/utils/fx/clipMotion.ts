@@ -62,6 +62,10 @@ export interface MotionView {
   error?: string
   /** It has shown a frame of its own (the poster preview steps aside). */
   engaged: boolean
+  /** The part that plays, in frames from the clip's first: lo..hi-1 (an in
+   *  and out point; a neighbour shot's handle). Unset: the whole clip. */
+  lo?: number
+  hi?: number
 }
 
 export const useClipMotion = create<{ byKey: Record<string, MotionView> }>(() => ({ byKey: {} }))
@@ -92,6 +96,8 @@ const hashOf = (t: string): string => {
   b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
   return (b >>> 0).toString(36) + (a >>> 0).toString(36) + t.length.toString(36)
 }
+const READ_BACK = 600
+const readBack = new Map<string, string>()
 let diskDb: Promise<IDBDatabase | null> | null = null
 function disk(): Promise<IDBDatabase | null> {
   diskDb ??= new Promise(resolve => {
@@ -305,6 +311,17 @@ export function motionPlay(key: string, on: boolean): void {
   wake(e)
 }
 
+/** The part of the clip that plays (frames from its first; null: all of it).
+ *  `jump`: playing goes to its start at the next frame (arriving at a shot). */
+const jumps = new Set<string>()
+export function motionRange(key: string, lo: number | null, hi: number | null, jump = false): void {
+  if (!engines.get(key)) return
+  const v = view(key)
+  const a = lo ?? undefined, b = hi != null && isFinite(hi) ? hi : undefined
+  if (v && (v.lo !== a || v.hi !== b)) patch(key, { lo: a, hi: b })
+  if (jump) jumps.add(key)
+}
+
 /** Draw every frame of the clip (on), or only what playing needs (off). */
 export function motionDrawAll(key: string, on: boolean): void {
   const e = engines.get(key)
@@ -332,7 +349,10 @@ function tick(e: Engine) {
   const step = 1000 / Math.max(1, v.fps)
   if (now - e.lastTick < step) return
   e.lastTick = now - Math.min(step, now - e.lastTick - step)
-  const next = v.frame + 1 >= v.end ? v.first : v.frame + 1
+  const lo = Math.min(v.end - 1, v.first + Math.max(0, v.lo ?? 0))
+  const hi = Math.max(lo + 1, Math.min(v.end, v.first + (v.hi ?? Infinity)))
+  const jump = jumps.delete(e.key)
+  const next = jump || v.frame + 1 >= hi || v.frame < lo ? lo : v.frame + 1
   // Not drawn yet (in any version): hold here until it is.
   if (!e.frames.has(next)) { if (!e.drawing) wake(e); return }
   patch(e.key, { frame: next })
@@ -352,7 +372,13 @@ async function show(e: Engine, frame: number): Promise<void> {
     if (f.blob) bmp = await createImageBitmap(f.blob)
     else {
       // A frame kept on disk from before a reload.
-      const url = f.url ?? await diskRead(e.key, hashOf(f.sig), frame)
+      const ck = `${e.key}|${f.sig.length}|${hashOf(f.sig)}|${frame}`
+      let url = f.url ?? readBack.get(ck) ?? null
+      if (!url) {
+        url = await diskRead(e.key, hashOf(f.sig), frame)
+        // Kept in memory for a while: scrubbing back and forth reads a frame once.
+        if (url) { readBack.set(ck, url); if (readBack.size > READ_BACK) readBack.delete(readBack.keys().next().value as string) }
+      }
       if (!url) { e.frames.delete(frame); e.shown = null; patch(e.key, { drawn: countDrawn(e) }); wake(e); return }
       const img = new Image()
       img.src = url
