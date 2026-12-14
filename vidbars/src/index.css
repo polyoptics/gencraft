@@ -139,6 +139,19 @@ body {
   50% { opacity: 0.55; }
 }
 
+/* An effect card that is drawing: its colour rises up the art panel. */
+@keyframes fx-rise {
+  0% { transform: scaleY(0); opacity: 0.95; }
+  80% { transform: scaleY(1); opacity: 0.95; }
+  100% { transform: scaleY(1); opacity: 0; }
+}
+
+@keyframes fx-fill {
+  0% { transform: scaleX(0); opacity: 1; }
+  80% { transform: scaleX(1); opacity: 1; }
+  100% { transform: scaleX(1); opacity: 0.4; }
+}
+
 /* A box on an effect card's face that scrolls (EffectTileBody): its bar is
    sized by the card (--fx-sb), since the face is drawn at the card's scale. */
 .fx-scroll::-webkit-scrollbar { width: var(--fx-sb, 8px); height: var(--fx-sb, 8px); }

@@ -143,11 +143,13 @@ let current: Job | null = null
 
 /** The cards with something waiting or being made (their faces show it). */
 function publishBusy() {
-  const busy: Record<string, true> = {}
-  for (const j of current ? [current, ...waiting] : waiting) if (j.owner) busy[j.owner] = true
+  const busy: Record<string, 'drawing' | 'waiting'> = {}
+  // Waiting first, so a card with one ask being made and another in line reads as drawing.
+  for (const j of waiting) if (j.owner) busy[j.owner] = 'waiting'
+  if (current?.owner) busy[current.owner] = 'drawing'
   const was = useAuxStore.getState().busy
   const a = Object.keys(busy), b = Object.keys(was)
-  if (a.length !== b.length || a.some(k => !was[k])) useAuxStore.setState({ busy })
+  if (a.length !== b.length || a.some(k => was[k] !== busy[k])) useAuxStore.setState({ busy })
 }
 
 function pump() {
@@ -205,8 +207,12 @@ export function setClipChunk(c: { id: string; start: number; count: number; tota
 /** Per step: what its card should say ('' = nothing), and a counter that
  *  ticks whenever a result lands (live strips re-run on it). */
 export const useAuxStore = create<{ version: number; byStep: Record<string, string>; subjects: Record<string, Record<string, number>>
-  /** The cards the worker is drawing for, or about to (by step id). */
-  busy: Record<string, true> }>(() => ({ version: 0, byStep: {}, subjects: {}, busy: {} }))
+  /** The cards the worker is drawing for, or that wait their turn (by step id). */
+  busy: Record<string, 'drawing' | 'waiting'>
+  /** Per step, what kind of thing its line says: the card cannot work until
+   *  something is added ('need'), or its drawing failed ('error'). */
+  tone: Record<string, Tone> }>(() => ({ version: 0, byStep: {}, subjects: {}, busy: {}, tone: {} }))
+export type Tone = '' | 'need' | 'error'
 
 /** What a Segment card found, and each thing's measured scale on screen. */
 function setSubjects(segId: string, scales: Record<string, number>) {
@@ -214,9 +220,9 @@ function setSubjects(segId: string, scales: Record<string, number>) {
   if (JSON.stringify(s.subjects[segId] ?? {}) !== JSON.stringify(scales)) useAuxStore.setState({ subjects: { ...s.subjects, [segId]: scales } })
 }
 
-function say(stepId: string, text: string) {
+function say(stepId: string, text: string, tone: Tone = '') {
   const s = useAuxStore.getState()
-  if ((s.byStep[stepId] ?? '') !== text) useAuxStore.setState({ byStep: { ...s.byStep, [stepId]: text } })
+  if ((s.byStep[stepId] ?? '') !== text || (s.tone[stepId] ?? '') !== tone) useAuxStore.setState({ byStep: { ...s.byStep, [stepId]: text }, tone: { ...s.tone, [stepId]: tone } })
 }
 
 function keep(key: string, v: Kept) {
@@ -320,7 +326,7 @@ function requests(steps: AuxStep[], i: number, url: string): Req[] | null {
       if (x.effect === 'depth' && !out.some(r => r.what === 'depth')) out.push({ key: `depth|${src}`, what: 'depth', job: { op: 'depth' } })
       if (x.effect === 'segment' && !out.some(r => r.what === 'mask')) {
         const objects = parsePhrases(x.text)
-        if (!Object.keys(objects).length) { say(s.id, 'Name something on the Segment card under it'); return null }
+        if (!Object.keys(objects).length) { say(s.id, 'Name something on the Segment card under it', 'need'); return null }
         const engine = engineOf(x), scale = scaleOf(x)
         out.push({ key: `mask|${src}|${JSON.stringify(objects)}|${engine}|${JSON.stringify(scale)}`, what: 'mask', segId: x.id, job: { op: 'segment', objects, engine, scale } })
       }
@@ -330,7 +336,7 @@ function requests(steps: AuxStep[], i: number, url: string): Req[] | null {
   if (s.effect === 'depth') return [{ key: `depth|${src}`, what: 'depth', job: { op: 'depth' } }]
   if (s.effect === 'segment') {
     const objects = parsePhrases(s.text)
-    if (!Object.keys(objects).length) { say(s.id, 'Name something to find'); return null }
+    if (!Object.keys(objects).length) { say(s.id, 'Name something to find', 'need'); return null }
     const engine = engineOf(s), scale = scaleOf(s)
     return [{ key: `mask|${src}|${JSON.stringify(objects)}|${engine}|${JSON.stringify(scale)}`, what: 'mask', segId: s.id, job: { op: 'segment', objects, engine, scale } }]
   }
@@ -374,7 +380,7 @@ function requests(steps: AuxStep[], i: number, url: string): Req[] | null {
   // tucked under a card of it). A row with none covers the whole picture.
   if (s.effect === 'combine') {
     const rows = s.rows ?? []
-    if (!rows.length) { say(s.id, 'Add a look row under the strip'); return [] }
+    if (!rows.length) { say(s.id, 'Add a look row under the strip', 'need'); return [] }
     say(s.id, `Combines ${rows.length} look row${rows.length > 1 ? 's' : ''}`)
     const out: Req[] = []
     rows.forEach((row, k) => {
@@ -388,7 +394,7 @@ function requests(steps: AuxStep[], i: number, url: string): Req[] | null {
   }
   if (s.effect === 'shademix') {
     const n = steps.slice(0, i).filter(x => x.effect === 'formhatch' || x.effect === 'bghatch' || !!MARK_MIX[x.effect]).length
-    say(s.id, n ? `Mixes the ${n > 1 ? `${n} shading cards` : 'shading card'} before it` : 'Put a hatch, Stipple or Halftone card before it')
+    say(s.id, n ? `Mixes the ${n > 1 ? `${n} shading cards` : 'shading card'} before it` : 'Put a hatch, Stipple or Halftone card before it', n ? '' : 'need')
     return n ? [] : null
   }
   if (s.effect === 'filmline') {
@@ -403,7 +409,7 @@ function requests(steps: AuxStep[], i: number, url: string): Req[] | null {
   if (s.effect === 'linemix') {
     let j = i - 1
     while (j >= 0 && steps[j].effect !== 'filmline') j--
-    say(s.id, j < 0 ? 'Put a Film outline before it' : `Mixes the Film outline ${i - j > 1 ? `${i - j} cards back` : 'before it'}`)
+    say(s.id, j < 0 ? 'Put a Film outline before it' : `Mixes the Film outline ${i - j > 1 ? `${i - j} cards back` : 'before it'}`, j < 0 ? 'need' : '')
     return j < 0 ? null : []
   }
   return []
@@ -581,7 +587,7 @@ export function auxFor(e: FxEngine, plan: AuxPlan, steps: AuxStep[], i: number, 
       k = old
       pending = true
     }
-    if ('error' in k) { say(s.id, `${r.what[0].toUpperCase()}${r.what.slice(1)}: ${k.error}`); releaseAux(e, aux); return null }
+    if ('error' in k) { say(s.id, `${r.what[0].toUpperCase()}${r.what.slice(1)}: ${k.error}`, 'error'); releaseAux(e, aux); return null }
     const imgs = k.imgs
     const tex = (n: string) => (imgs[n] ? fit(e, imgs[n]!, cur) : black(e, cur))
     if (r.row !== undefined) { (aux.rowMasks ??= [])[r.row] = tex('mask'); continue }

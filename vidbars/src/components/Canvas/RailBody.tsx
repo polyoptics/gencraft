@@ -32,7 +32,7 @@ import { useBoardsStore } from '../../store/boardsStore'
 import { railAtPoint } from './rail/railHit'
 import { pictureCardAt } from '../../utils/fx/effectDragOut'
 import { railBeforePicture, railComboAt } from '../../utils/fx/railChain'
-import { EFFECTS, effectKindOf } from '../../utils/fx/effects'
+import { EFFECTS, effectFamily, effectKindOf } from '../../utils/fx/effects'
 import { parsePhrases } from '../../utils/fx/aiEffects'
 import { DragOutGrip } from '../UI/DragOutGrip'
 import { RailOverlay } from './rail/RailOverlay'
@@ -719,26 +719,31 @@ const RoleHead: React.FC<{
  *  effect's glyph beside its name. Not a control: pressing it moves the rail. */
 const CardHead: React.FC<{ card: FreeNodeData; rect: Local; u: number; warning?: string }> = ({ card, rect, u, warning }) => {
   const def = EFFECTS[effectKindOf(card)]
+  const fam = effectFamily(def.kind)
   const dock = card.railDock
   return (
     <div
       data-rail-card-head={def.kind}
       data-rail-card-id={card.id}
       onPointerDown={dock ? slotDragDown(dock.railId, dock.slotId) : undefined}
-      title={warning ?? (def.blend ? `${def.glyph} ${def.label} — mixes in the column right after it` : def.label)}
+      title={warning ?? `Step ${fam.step}, ${fam.word}: ${fam.does}. ${fam.speed}${def.blend ? '. Mixes in the column right after it' : ''}`}
       style={{
         ...chip(rect, u, mixHex(def.color, C.ground, 0.24)),
         justifyContent: 'center', gap: 5 * u, cursor: 'grab',
         boxShadow: warning ? `inset 0 ${-2 * u}px 0 ${C.amber}` : `inset 0 0 0 ${u}px rgba(255,255,255,0.06)`,
       }}
     >
-      <span style={{
-        flex: '0 0 auto', color: def.color, lineHeight: 1, textShadow: railShadow(u),
-        fontSize: (def.blend ? 22 : 15) * u, fontWeight: def.blend ? 700 : 400,
-      }}>{def.glyph}</span>
+      {/* The step this card is on the strip (1 Find, 2 Draw, 3 Mix, 4
+          Finish), in the kind's colour, then its name. A blend card keeps
+          its operator sign. */}
+      <span data-rail-step={fam.id} style={{
+        flex: '0 0 auto', display: 'inline-flex', alignItems: 'center', gap: 3 * u, padding: `${2 * u}px ${5 * u}px`,
+        borderRadius: 4 * u, background: fam.color, color: '#14151c', fontSize: 10 * u, fontWeight: 800, letterSpacing: 0.6 * u, lineHeight: 1,
+      }}>{fam.step} {fam.word}</span>
+      {def.blend && <span style={{ flex: '0 0 auto', color: def.color, lineHeight: 1, fontSize: 18 * u, fontWeight: 700, textShadow: railShadow(u) }}>{def.glyph}</span>}
       <span style={{
         minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
-        fontSize: 11 * u, fontWeight: 600, textShadow: railShadow(u),
+        fontSize: 10 * u, fontWeight: 600, textShadow: railShadow(u),
       }}>{def.label}</span>
       {warning && <span style={{ flex: '0 0 auto', color: C.amber, fontSize: 12 * u, lineHeight: 1 }}>{WARN}</span>}
     </div>
