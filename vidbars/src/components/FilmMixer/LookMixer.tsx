@@ -104,18 +104,34 @@ function useFollower(on: boolean, key: string, items: ChainItem[] | null, moving
 }
 
 /** A mask (white where the thing is) as red light over the picture. */
-const MaskTint: React.FC<{ source: HTMLCanvasElement; style?: React.CSSProperties }> = ({ source, style }) => {
+/** Is this a mask (grey, mostly black and white), not the picture passed on
+ *  while its mask is still being found? */
+function looksLikeMask(source: HTMLCanvasElement): boolean {
+  const t = document.createElement('canvas')
+  t.width = 32; t.height = 32
+  const g = t.getContext('2d', { willReadFrequently: true })!
+  g.drawImage(source, 0, 0, 32, 32)
+  const d = g.getImageData(0, 0, 32, 32).data
+  let coloured = 0
+  for (let k = 0; k < d.length; k += 4) if (Math.max(d[k], d[k + 1], d[k + 2]) - Math.min(d[k], d[k + 1], d[k + 2]) > 14) coloured++
+  return coloured < 16
+}
+const MaskTint: React.FC<{ source: HTMLCanvasElement; style?: React.CSSProperties; onFound: (found: boolean) => void }> = ({ source, style, onFound }) => {
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     const c = ref.current
     if (!c || !source.width) return
+    const real = looksLikeMask(source)
+    onFound(real)
     c.width = source.width; c.height = source.height
     const g = c.getContext('2d')!
+    if (!real) return
     g.drawImage(source, 0, 0)
     g.globalCompositeOperation = 'multiply'
     g.fillStyle = '#ff2030'
     g.fillRect(0, 0, c.width, c.height)
   }, [source])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   return <canvas ref={ref} data-look-mixer-mask style={{ display: 'block', ...style }} />
 }
 
@@ -148,6 +164,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   /** Look B: a Style card's id, or '' for this shot before its own changes. */
   const [lookB, setLookB] = useState('')
   const [maskOn, setMaskOn] = useState(false)
+  const [maskFound, setMaskFound] = useState(false)
   const [wipeOn, setWipeOn] = useState(false)
   const [wipe, setWipe] = useState(0.5)
   /** 0: fit; 1, 2: one or two screen pixels per picture pixel. */
@@ -182,10 +199,14 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const curRef = useRef(curKey)
   const stillAt = useStillAt(s => (curKey ? s.at[curKey] ?? 0 : 0))
   // Played or scrubbed frames are up (false again once a still frame is picked).
-  const m0Engaged = useClipMotion(s => !!(curKey && s.byKey[curKey]?.engaged))
+  // (Its own frames: asked to play or draw is not enough while none is drawn yet.)
+  const m0Engaged = useClipMotion(s => !!(curKey && s.byKey[curKey]?.engaged && s.byKey[curKey]!.drawn > 0))
+  const shownKey = useRef('')
   curRef.current = curKey
   useEffect(() => {
     if (!clip || !currentItems) { setCanvas(null); return }
+    // Another shot: the one before does not stay up while this one's picture is made.
+    if (shownKey.current !== curKey) { shownKey.current = curKey; setCanvas(null) }
     if (moves(clip)) {
       // A moving shot shows its still frame through the look at once (one
       // frame is seconds; the whole clip is many minutes of drawing), and
@@ -198,7 +219,8 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
       // under the picture, the first by default): its poster is a thumbnail.
       const first = currentItems[0] as Source
       const draw = () => {
-        if (moved || useClipMotion.getState().byKey[curKey]?.engaged) return
+        const v = useClipMotion.getState().byKey[curKey]
+        if (moved || (v?.engaged && v.drawn > 0)) return
         void clipStill(first, stillAt).then(url => {
           if (dead || moved || !(url || first.url)) return
           const still: ChainItem[] = [{ ...first, url: url ?? first.url, video: undefined }, ...currentItems.slice(1)]
@@ -446,49 +468,6 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const drawingAll = movers.some(c => engines[keyOf(nodeId, c)]?.drawAll && !(engines[keyOf(nodeId, c)]?.error))
 
   // ── Lent to the connector while the mixer is open (utils/lookMix) ──
-  const handsNow = () => ({ runBake, clips, bake, selected, i, playing, faceNow, goTo, frameTo, setRange, setFlag,
-    viewNow: { b: showB, lookB, wipe: wipeOn, wipeAt: wipe, mask: maskOn, zoom, frame: at, in: range?.a ?? null, out: range?.b ?? null, loop, neighbours: nb, playSelection: selPlay, flag: (clip && flagOf(clip)) || null } as MixView })
-  const hands = useRef(handsNow())
-  hands.current = handsNow()
-  useEffect(() => {
-    mixerHands.set(nodeId, {
-      bake: (keys, film) => {
-        const h = hands.current
-        if (h.bake && !/made/.test(h.bake.text)) return false
-        void h.runBake(keys ? h.clips.filter(c => keys.includes(c.key)) : h.clips, !!film)
-        return true
-      },
-      stop: () => { bakeStop.current = true; setBake(b => (b ? { ...b, stop: true } : b)) },
-      bakeState: () => { const b = hands.current.bake; return b ? { text: b.text, running: !/made/.test(b.text) } : null },
-      show: (key, select) => {
-        const h = hands.current
-        const k = h.clips.findIndex(c => c.key === key)
-        if (k < 0) return
-        h.goTo(k, true)
-        setSel(new Set(select?.length ? select : []))
-      },
-      play: on => setPlaying(on),
-      showing: () => { const h = hands.current; return { key: h.clips[h.i]?.key ?? null, selected: [...h.selected], playing: h.playing } },
-      face: () => hands.current.faceNow(),
-      view: v => {
-        const h = hands.current
-        if (v.b !== undefined) setShowB(v.b)
-        if (v.lookB !== undefined) setLookB(v.lookB)
-        if (v.wipe !== undefined) setWipeOn(v.wipe)
-        if (v.wipeAt !== undefined) setWipe(Math.max(0, Math.min(1, v.wipeAt)))
-        if (v.mask !== undefined) setMaskOn(v.mask)
-        if (v.zoom !== undefined) setZoom(v.zoom === 1 || v.zoom === 2 ? v.zoom : 0)
-        if (v.loop !== undefined) setLoop(v.loop)
-        if (v.neighbours !== undefined) setNb(v.neighbours)
-        if (v.playSelection !== undefined) setSelPlay(v.playSelection)
-        if (v.frame !== undefined) h.frameTo(v.frame)
-        if (v.in !== undefined || v.out !== undefined) h.setRange({ ...(v.in !== undefined ? { a: v.in } : {}), ...(v.out !== undefined ? { b: v.out } : {}) })
-        if (v.flag !== undefined) h.setFlag(v.flag)
-      },
-      viewing: () => hands.current.viewNow,
-    })
-    return () => { mixerHands.delete(nodeId) }
-  }, [nodeId])
 
   // ── The look's settings, for the side panel ──
   const look = styleOf(current ?? undefined)
@@ -502,7 +481,9 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const len = m ? Math.max(1, m.end - m.first) : 1
   const moving = !!(m && clip && moves(clip))
   /** The frame on show, from the shot's first. */
-  const at = m ? (m.engaged ? m.frame - m.first : Math.round(stillAt * Math.max(0, len - 1))) : 0
+  /** Its own frames are up (not the one still frame). */
+  const up = !!m && m.engaged && m.drawn > 0
+  const at = m ? (up ? m.frame - m.first : Math.round(stillAt * Math.max(0, len - 1))) : 0
   const range = clip ? ranges[clip.key] : undefined
   // Look B, the mask and the wipe's source, at the frame on show.
   const src0 = useMemo(() => (clip ? sourceOf(clip) : null), [clip])
@@ -523,7 +504,6 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const seg = currentItems ? segOf(currentItems) : null
   const maskItems: ChainItem[] | null = src0 && seg && seg.kind === 'effect'
     ? [src0, { ...seg, id: `${seg.id}~mask`, off: false, inputs: undefined, rows: undefined, params: { ...seg.params, cut: 0 } } as ChainItem] : null
-  const up = !!m?.engaged
   const bCanvas = useFollower(showB && !sameB, `${curKey}~B`, bItems, moving, up, at, stillAt)
   const maskCanvas = useFollower(maskOn && !!maskItems, `${curKey}~M`, maskItems, moving, up, at, stillAt)
   const srcCanvas = useFollower(wipeOn, `${curKey}~S`, src0 ? [src0] : null, moving, up, at, stillAt)
@@ -581,6 +561,50 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
       return next
     })
   }
+  // (Here, after everything the connector's hands reach for is defined.)
+  const handsNow = () => ({ runBake, clips, bake, selected, i, playing, faceNow, goTo, frameTo, setRange, setFlag,
+    viewNow: { b: showB, lookB, wipe: wipeOn, wipeAt: wipe, mask: maskOn, zoom, frame: at, in: range?.a ?? null, out: range?.b ?? null, loop, neighbours: nb, playSelection: selPlay, flag: (clip && flagOf(clip)) || null } as MixView })
+  const hands = useRef(handsNow())
+  hands.current = handsNow()
+  useEffect(() => {
+    mixerHands.set(nodeId, {
+      bake: (keys, film) => {
+        const h = hands.current
+        if (h.bake && !/made/.test(h.bake.text)) return false
+        void h.runBake(keys ? h.clips.filter(c => keys.includes(c.key)) : h.clips, !!film)
+        return true
+      },
+      stop: () => { bakeStop.current = true; setBake(b => (b ? { ...b, stop: true } : b)) },
+      bakeState: () => { const b = hands.current.bake; return b ? { text: b.text, running: !/made/.test(b.text) } : null },
+      show: (key, select) => {
+        const h = hands.current
+        const k = h.clips.findIndex(c => c.key === key)
+        if (k < 0) return
+        h.goTo(k, true)
+        setSel(new Set(select?.length ? select : []))
+      },
+      play: on => setPlaying(on),
+      showing: () => { const h = hands.current; return { key: h.clips[h.i]?.key ?? null, selected: [...h.selected], playing: h.playing } },
+      face: () => hands.current.faceNow(),
+      view: v => {
+        const h = hands.current
+        if (v.b !== undefined) setShowB(v.b)
+        if (v.lookB !== undefined) setLookB(v.lookB)
+        if (v.wipe !== undefined) setWipeOn(v.wipe)
+        if (v.wipeAt !== undefined) setWipe(Math.max(0, Math.min(1, v.wipeAt)))
+        if (v.mask !== undefined) setMaskOn(v.mask)
+        if (v.zoom !== undefined) setZoom(v.zoom === 1 || v.zoom === 2 ? v.zoom : 0)
+        if (v.loop !== undefined) setLoop(v.loop)
+        if (v.neighbours !== undefined) setNb(v.neighbours)
+        if (v.playSelection !== undefined) setSelPlay(v.playSelection)
+        if (v.frame !== undefined) h.frameTo(v.frame)
+        if (v.in !== undefined || v.out !== undefined) h.setRange({ ...(v.in !== undefined ? { a: v.in } : {}), ...(v.out !== undefined ? { b: v.out } : {}) })
+        if (v.flag !== undefined) h.setFlag(v.flag)
+      },
+      viewing: () => hands.current.viewNow,
+    })
+    return () => { mixerHands.delete(nodeId) }
+  }, [nodeId])
   // The keys of the film look mixer, while the pointer is over this one.
   const over = useRef(false)
   const keys = useRef<(e: KeyboardEvent) => void>(() => {})
@@ -723,7 +747,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
                   <CanvasMirror source={shown} style={layer} />
                   {wipeOn && srcCanvas && <CanvasMirror source={srcCanvas} style={{ ...layer, clipPath: `inset(0 ${100 - wipe * 100}% 0 0)` }} />}
                   {wipeOn && <div data-look-mixer-wipe-line style={{ position: 'absolute', top: 0, bottom: 0, left: `${wipe * 100}%`, width: 0, borderLeft: '2px solid rgba(255,255,255,.9)', boxShadow: '0 0 0 1px rgba(0,0,0,.5)', pointerEvents: 'none' }} />}
-                  {maskOn && maskCanvas && <MaskTint source={maskCanvas} style={{ ...layer, mixBlendMode: 'screen', opacity: 0.7, pointerEvents: 'none' }} />}
+                  {maskOn && maskCanvas && <MaskTint source={maskCanvas} onFound={setMaskFound} style={{ ...layer, mixBlendMode: 'screen', opacity: 0.7, pointerEvents: 'none' }} />}
                 </div>
               )
             })()}
@@ -731,7 +755,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
               <div data-look-mixer-view style={{ position: 'absolute', left: 10, bottom: 8, display: 'flex', gap: 6, fontSize: 12, fontFamily: 'ui-monospace, monospace', textShadow: '0 1px 2px #000', pointerEvents: 'none' }}>
                 {showB && <span style={{ background: '#d5dde3', color: '#111', padding: '1px 6px', borderRadius: 3, textShadow: 'none' }}>B · {sameB ? 'same as A' : bStyle?.name ?? 'before your changes'}</span>}
                 {wipeOn && <span style={{ color: C.text }}>◀ source | look ▶</span>}
-                {maskOn && <span style={{ color: '#ff6b74' }}>{!maskItems ? 'this look has no Segment card: nothing is masked' : `mask: ${(seg && seg.kind === 'effect' && seg.text?.trim()) || 'nothing named'}${maskCanvas ? '' : ' (finding…)'}`}</span>}
+                {maskOn && <span style={{ color: '#ff6b74' }}>{!maskItems ? 'this look has no Segment card: nothing is masked' : `mask: ${(seg && seg.kind === 'effect' && seg.text?.trim()) || 'nothing named'}${maskCanvas && maskFound ? '' : ' (finding it…)'}`}</span>}
               </div>
             )}
             {clip && (
@@ -746,14 +770,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
               <div style={{ position: 'absolute', left: 10, bottom: 8, fontSize: 12, color: C.warn, textShadow: '0 1px 2px #000' }}>{m.error}</div>
             )}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderTop: `1px solid ${C.line}`, background: C.panel, fontVariantNumeric: 'tabular-nums' }}>
-            <button style={btn} onClick={() => goTo(Math.max(0, i - 1))} title="The shot before (Up)">▲ shot</button>
-            <button data-look-mixer-first style={btn} disabled={!moving} onClick={() => frameTo(inAt)} title="The shot's first frame, or its in point (Home)">|◀</button>
-            <button data-look-mixer-step="back" style={btn} disabled={!moving} onClick={() => frameTo(at - 1)} title="Step back a frame (Left)">◀|</button>
-            <button data-look-mixer-play={playing ? 'on' : 'off'} style={{ ...lit(playing), width: 64, justifyContent: 'center' }} onClick={() => setPlaying(p => !p)} title="Play or pause (Space)">{playing ? 'Pause' : 'Play'}</button>
-            <button data-look-mixer-step="on" style={btn} disabled={!moving} onClick={() => frameTo(at + 1)} title="Step on a frame (Right)">|▶</button>
-            <button data-look-mixer-last style={btn} disabled={!moving} onClick={() => frameTo(outAt)} title="The shot's last frame, or its out point (End)">▶|</button>
-            <button style={btn} onClick={() => goTo(Math.min(clips.length - 1, i + 1))} title="The shot after (Down)">shot ▼</button>
+          <div data-look-mixer-frames style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px 0', borderTop: `1px solid ${C.line}`, background: C.panel, fontVariantNumeric: 'tabular-nums' }}>
             <div data-look-mixer-scrub
               title={m ? 'Click or drag to go to a frame. A drawn shot follows the pointer frame by frame; one not drawn yet shows that one frame through the look, in seconds' : ''}
               onPointerDown={e => {
@@ -778,13 +795,23 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
                 bar.addEventListener('pointerup', up)
                 bar.addEventListener('pointercancel', up)
               }}
-              style={{ flex: 1, height: 18, background: C.panel2, borderRadius: 3, position: 'relative', overflow: 'hidden', cursor: m ? 'pointer' : 'default', touchAction: 'none' }}>
+              style={{ flex: 1, height: 22, background: C.panel2, borderRadius: 3, position: 'relative', overflow: 'hidden', cursor: m ? 'pointer' : 'default', touchAction: 'none' }}>
               {moving && inAt > 0 && <div data-look-mixer-out-of-range style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${(inAt / len) * 100}%`, background: 'repeating-linear-gradient(45deg, rgba(0,0,0,.55) 0 4px, rgba(0,0,0,.25) 4px 8px)', zIndex: 2, pointerEvents: 'none' }} />}
               {moving && outAt < len - 1 && <div data-look-mixer-out-of-range style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: `${((len - 1 - outAt) / len) * 100}%`, background: 'repeating-linear-gradient(45deg, rgba(0,0,0,.55) 0 4px, rgba(0,0,0,.25) 4px 8px)', zIndex: 2, pointerEvents: 'none' }} />}
-              {m && <div style={{ position: 'absolute', left: 0, top: 12, height: 6, width: `${(m.drawn / len) * 100}%`, background: 'rgba(140,190,255,0.35)' }} />}
-              {m && <div style={{ position: 'absolute', left: 0, top: 0, height: 12, width: `${(m.engaged ? (m.frame - m.first + 1) / len : stillAt) * 100}%`, background: '#4a90c8' }} />}
+              {m && <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${(m.drawn / len) * 100}%`, background: 'rgba(120,175,255,0.32)' }} />}
+              {m && <div data-look-mixer-playhead style={{ position: 'absolute', top: 0, bottom: 0, left: `calc(${(len > 1 ? at / (len - 1) : 0) * 100}% - ${len > 1 ? (at / (len - 1)) * 3 : 0}px)`, width: 3, background: '#fff', boxShadow: '0 0 0 1px rgba(0,0,0,.6)', zIndex: 3, pointerEvents: 'none' }} />}
             </div>
-            <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, width: 96, textAlign: 'right' }}>{m && clip && moves(clip) ? `${(m.engaged ? m.frame - m.first : Math.round(stillAt * Math.max(0, len - 1))) + 1} / ${len}` : 'still'}</span>
+            <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, width: 96, textAlign: 'right' }}>{m && clip && moves(clip) ? `${at + 1} / ${len}` : 'still'}</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', background: C.panel, fontVariantNumeric: 'tabular-nums' }}>
+            <button style={btn} onClick={() => goTo(Math.max(0, i - 1))} title="The shot before (Up)">▲ shot</button>
+            <button data-look-mixer-first style={btn} disabled={!moving} onClick={() => frameTo(inAt)} title="The shot's first frame, or its in point (Home)">|◀</button>
+            <button data-look-mixer-step="back" style={btn} disabled={!moving} onClick={() => frameTo(at - 1)} title="Step back a frame (Left)">◀|</button>
+            <button data-look-mixer-play={playing ? 'on' : 'off'} style={{ ...lit(playing), width: 64, justifyContent: 'center' }} onClick={() => setPlaying(p => !p)} title="Play or pause (Space)">{playing ? 'Pause' : 'Play'}</button>
+            <button data-look-mixer-step="on" style={btn} disabled={!moving} onClick={() => frameTo(at + 1)} title="Step on a frame (Right)">|▶</button>
+            <button data-look-mixer-last style={btn} disabled={!moving} onClick={() => frameTo(outAt)} title="The shot's last frame, or its out point (End)">▶|</button>
+            <button style={btn} onClick={() => goTo(Math.min(clips.length - 1, i + 1))} title="The shot after (Down)">shot ▼</button>
+            <span style={{ flex: 1 }} />
             <button data-look-mixer-draw style={lit(!!m?.drawAll)} disabled={!m}
               title="Draw every frame of the selected shots through their looks, in the background, so they play smoothly"
               onClick={() => drawShots(clips.filter(c => selected.has(c.key)), !m?.drawAll)}>{m && m.drawn >= len ? 'Drawn' : 'Draw'}</button>

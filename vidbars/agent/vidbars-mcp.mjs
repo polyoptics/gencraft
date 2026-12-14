@@ -768,7 +768,7 @@ const TOOLS = [
   },
   {
     name: 'edit_look_mixer',
-    description: 'Work in a look mixer as the artist does, saved the moment it changes. Done in this order: give (a look to shots); set (settings of one effect of the look, for some shots only: the look\'s own Style card is not changed); clear (drop shots\' own settings, back to the look as saved); save (make one shot\'s settings the look\'s own, for every shot that wears it; or with as: a NEW look, a Style card of its own docked beside the one it came from, worn by that shot and by wear); show (which shot the mixer shows, and play). Shots are named by their key from read_look_mixer, or "all". To drop a look, delete its Style card (delete_cards) or move it away from the deck: its shots go back to the first look. Each part is one undo.',
+    description: 'Work in a look mixer as the artist does, saved the moment it changes. Done in this order: give (a look to shots); set (settings of one effect of the look, for some shots only: the look\'s own Style card is not changed); clear (drop shots\' own settings, back to the look as saved); save (make one shot\'s settings the look\'s own, for every shot that wears it; or with as: a NEW look, a Style card of its own docked beside the one it came from, worn by that shot and by wear); show (which shot the mixer shows, and play); view (how the mixer looks at and plays the shot it shows: look B, wipe, mask, zoom, frame, in and out, loop, neighbours, and the flag on the shot). Shots are named by their key from read_look_mixer, or "all". To drop a look, delete its Style card (delete_cards) or move it away from the deck: its shots go back to the first look. Each part is one undo.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -778,15 +778,22 @@ const TOOLS = [
         clear: { description: 'Shot keys, or "all": drop their own settings.' },
         save: { type: 'object', properties: { shot: { type: 'string' }, as: { type: 'string', description: 'A name: save as a new look under it. Left out: update the look the shot wears.' }, wear: { description: 'With as: other shot keys (or "all") that take the new look too.' } }, required: ['shot'] },
         show: { type: 'object', properties: { shot: { type: 'string' }, select: { type: 'array', items: { type: 'string' } }, play: { type: 'boolean' } } },
+        view: { type: 'object', description: 'How the open mixer looks at the shot it shows; only what is given changes. read_look_mixer gives it back as view; look_at_window shows the result.', properties: { b: { type: 'boolean', description: 'Show look B in place of the shot\'s look, to compare.' }, lookB: { type: 'string', description: 'Look B: a Style card\'s id, or "" for the shot before its own changes.' }, wipe: { type: 'boolean', description: 'The source on the left of a line, the look on the right.' }, wipeAt: { type: 'number', description: 'The line, 0 (left) to 1.' }, mask: { type: 'boolean', description: 'Lay what the shot\'s Segment card found over the picture in red: check it before trusting a look on a shot.' }, zoom: { type: 'number', enum: [0, 1, 2], description: '0 fit, 1 100%, 2 200%.' }, frame: { type: 'number', description: 'The frame to show, 0 the shot\'s first.' }, in: { type: ['number', 'null'], description: 'Play from this frame (null: the start).' }, out: { type: ['number', 'null'] }, loop: { type: 'boolean' }, neighbours: { type: 'number', description: 'Seconds of the shots before and after played with it: 0 for none.' }, playSelection: { type: 'boolean', description: 'Play the selected shots as one run.' }, flag: { type: ['string', 'null'], enum: ['red', 'amber', 'blue', null], description: 'Flag the selected shots to come back to (null: no flag). read_look_mixer gives each shot\'s flag.' } } },
         draw: { type: 'object', description: 'Draw shots through their looks ahead of time, in the background, one after another, so each then plays at once and its mixing dials (Line mix, Shading mix) are live. Many minutes a shot the first time; what is drawn is kept. read_look_mixer gives each shot\'s drawn count. on false stops it.', properties: { shots: { description: 'Shot keys, or "all".' }, on: { type: 'boolean' } }, required: ['shots'] },
       },
       required: ['toolId'],
     },
   },
   {
+    name: 'look_at_window',
+    description: 'See a part of VidBars as the artist sees it: a picture of it, and what its marked pieces say (buttons, notes, where each is). Use it to check your own work before telling the artist it is done: a look on a shot, a mask, a wipe. of: "mixer" for the look mixer on screen, or one [data-…] selector. Read-only.',
+    inputSchema: { type: 'object', properties: { of: { type: 'string', description: '"mixer", or one [data-…] selector such as [data-look-mixer-stage].' }, max: { type: 'number', description: 'The picture\'s width in pixels. Default 1400.' }, parts: { type: 'boolean', description: 'The part\'s pictures put together and its marked pieces, in place of a picture of the window itself (which needs the desktop app).' } }, required: ['of'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: 'bake_look_mixer',
-    description: 'Bake a look mixer\'s shots (do: bake, the default) or stop the bake (do: stop): every frame of each shot drawn through its look at full size, the finished shots landing as cards below the Film Look tool. This is the long step: minutes a shot. It goes on after this answers; read_look_mixer says how far it is. Bake a few shots (shots: their keys) to check a look; bake all only when the artist says the looks are done.',
-    inputSchema: { type: 'object', properties: { toolId: { type: 'string' }, shots: { description: 'Shot keys. Left out or "all": every shot.' }, do: { type: 'string', enum: ['bake', 'stop'] } }, required: ['toolId'] },
+    description: 'Bake a look mixer\'s shots (do: bake, the default) or stop the bake (do: stop): every frame of each shot drawn through its look at full size, the finished shots landing as cards below the Film Look tool. This is the long step: minutes a shot. It goes on after this answers; read_look_mixer says how far it is. Bake a few shots (shots: their keys) to check a look; bake all only when the artist says the looks are done. With film: the baked shots are then joined in order into one movie with their sound, on a card of its own.',
+    inputSchema: { type: 'object', properties: { toolId: { type: 'string' }, shots: { description: 'Shot keys. Left out or "all": every shot.' }, do: { type: 'string', enum: ['bake', 'stop'] }, film: { type: 'boolean', description: 'Also join the baked shots into one film with their sound.' } }, required: ['toolId'] },
   },
   {
     name: 'read_prompts',
@@ -1183,7 +1190,14 @@ async function findCuts(args) {
   return [{ type: 'text', text: JSON.stringify(result, null, 1) }]
 }
 
-const LOCAL = { get_card_media: getCardMedia, find_cuts: findCuts, send_file: sendFile, deal_deck: dealDeck, edit_cards: editCards, edit_blocks: editBlocks, edit_board: editBoard }
+async function lookAtWindow(args) {
+  const res = await ask('look', args)
+  const { pictureUrl, ...rest } = res
+  const m = /^data:(image\/[a-z]+);base64,/.exec(pictureUrl || '')
+  return [...(m ? [{ type: 'image', data: pictureUrl.slice(m[0].length), mimeType: m[1] }] : []), { type: 'text', text: JSON.stringify(rest, null, 1) }]
+}
+
+const LOCAL = { look_at_window: lookAtWindow, get_card_media: getCardMedia, find_cuts: findCuts, send_file: sendFile, deal_deck: dealDeck, edit_cards: editCards, edit_blocks: editBlocks, edit_board: editBoard }
 
 const out = msg => process.stdout.write(JSON.stringify(msg) + '\n')
 

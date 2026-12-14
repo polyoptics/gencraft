@@ -2639,7 +2639,7 @@ function mixerOut(m: Mixer): Json {
       const secs = shotSeconds(c)
       return {
         n: i + 1, key: c.key, name: c.label, kind: c.gif ? 'gif' : c.kind, ...(secs != null ? { seconds: Math.round(secs * 100) / 100 } : {}),
-        look: look(c)?.name ?? null,
+        look: look(c)?.name ?? null, ...(shots[c.key]?.flag ? { flag: shots[c.key].flag } : {}),
         ...(drawnAll[c.key] ? { drawn: `${drawnAll[c.key].drawn}/${drawnAll[c.key].of}`, ...(drawnAll[c.key].drawing ? { drawing: true } : {}), ...(drawnAll[c.key].note ? { drawNote: drawnAll[c.key].note } : {}), ...(drawnAll[c.key].error ? { drawError: drawnAll[c.key].error } : {}) } : {}),
         ...(own.length ? { ownSettings: Object.fromEntries(own.map(([id, t]) => [id, { ...(t.params && Object.keys(t.params).length ? { params: t.params } : {}), ...(t.text !== undefined ? { text: t.text } : {}) }])) } : {}),
       }
@@ -2813,7 +2813,9 @@ async function editMixer(args: Json): Promise<Json> {
   if (viewAs) {
     const hands = mixerHands.get(id)
     if (!hands) throw new Error('view: the mixer is not on screen now. move_view to the Film Look tool first.')
-    hands.view(viewAs as unknown as Parameters<typeof hands.view>[0])
+    // (After the shot just shown is the one the mixer has up.)
+    if (show) await new Promise(r => setTimeout(r, 250))
+    ;(mixerHands.get(id) ?? hands).view(viewAs as unknown as Parameters<typeof hands.view>[0])
   }
   if (draw) {
     // Not the open mixer's work: it goes on wherever the artist's view is.
