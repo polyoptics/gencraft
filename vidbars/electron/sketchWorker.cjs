@@ -183,7 +183,10 @@ async function bakeEncode(bake, id, start, count, outFile, gif = false) {
     return outFile
   }
   if (c.audio) args.push('-ss', (start / c.fps).toFixed(6), '-t', (count / c.fps).toFixed(6), '-i', c.file, '-map', '0:v', '-map', '1:a?', '-c:a', 'aac', '-b:a', '192k', '-shortest')
-  args.push('-frames:v', String(count), '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-c:v', 'libx264', '-preset', 'medium', '-crf', '16',
+  // -threads 16: left to pick for itself on this 32-thread PC, ffmpeg 9.0.2's
+  // x264 crashed (no message) on about 2 runs in 5 of a 144-frame 1080p clip;
+  // at 16 and under, 0 in 5 (measured 2026-12-14).
+  args.push('-frames:v', String(count), '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-c:v', 'libx264', '-threads', '16', '-preset', 'medium', '-crf', '16',
     '-pix_fmt', 'yuv420p', '-movflags', '+faststart', outFile)
   fs.mkdirSync(path.dirname(outFile), { recursive: true })
   try { await exec('ffmpeg', args) } finally { fs.rmSync(dir, { recursive: true, force: true }) }

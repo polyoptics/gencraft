@@ -100,6 +100,7 @@ const HELP: Partial<Record<EffectKind, Record<string, string>>> = {
     weight: 'Makes the lines thicker or thinner without redrawing. 1 is as drawn.',
     dark: 'Makes the ink darker or lighter. 0 is as drawn, above deepens it, below lifts it toward grey.',
     tint: 'Pulls the ink away from black toward a deep version of the colour underneath it. 0 is black ink, 1 is fully coloured lines.',
+    tint_value: 'How bright that colour is when Ink to colour is up. Low is a deep, dark shade of the colour, high is a bright one.',
     light: 'How strongly the light lines drawn on dark areas show. 0 hides them, 1 is as drawn.',
   },
   formhatch: {

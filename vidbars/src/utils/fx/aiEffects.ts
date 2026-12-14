@@ -81,7 +81,7 @@ const BLEND = { normal: 0, multiply: 1, screen: 2, add: 3, hardlight: 4, follow:
  *  neutral: mixer_bake.py NEUTRAL, for the hatch layers). */
 export const SHADE_NEUTRAL: Record<string, number> = { hatch: 1, bg: 1, hatch_weight: 1, bg_weight: 1, hatch_dark: 0, bg_dark: 0, light: 1, stipple: 1, halftone: 1 }
 /** A Line mix card's values that change nothing. */
-export const MIX_NEUTRAL: Record<string, number> = { strength: 1, inside: 1, pencil: 1, ink: 1, weight: 1, dark: 0, tint: 0, light: 1 }
+export const MIX_NEUTRAL: Record<string, number> = { strength: 1, inside: 1, pencil: 1, ink: 1, weight: 1, dark: 0, tint: 0, tint_value: 0.45, light: 1 }
 
 export interface LineColors { ink: string; paper: string; pencil: string; graphite: string; pencil_tint: number }
 
@@ -291,7 +291,8 @@ function lineSetup(steps: AuxStep[], i: number) {
     if (steps[j].effect !== 'linemix') continue
     const m = { ...MIX_NEUTRAL, ...steps[j].params }
     mix.strength *= m.strength; mix.inside *= m.inside; mix.pencil *= m.pencil; mix.ink *= m.ink; mix.weight *= m.weight
-    mix.dark = Math.max(-1, Math.min(1, mix.dark + m.dark)); mix.tint = Math.max(mix.tint, m.tint); mix.light *= m.light
+    mix.dark = Math.max(-1, Math.min(1, mix.dark + m.dark)); if (m.tint >= mix.tint) mix.tint_value = m.tint_value
+    mix.tint = Math.max(mix.tint, m.tint); mix.light *= m.light
   }
   return { dials, mix }
 }

@@ -398,7 +398,7 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
         inkC: hexRgb(L.colors.ink), papC: hexRgb(L.colors.paper), hue: hexRgb(L.colors.pencil), graph: hexRgb(L.colors.graphite),
         cs: L.colors.pencil_tint, show: Math.round(p.show),
         strength: m.strength, insideK: m.inside ?? 1, pencilK: m.pencil, inkK: m.ink, curve: 1 / Math.max(0.25, m.weight),
-        dark: m.dark, tintAmt: m.tint, tintValue: 0.45, light: m.light,
+        dark: m.dark, tintAmt: m.tint, tintValue: m.tint_value ?? 0.45, light: m.light,
       })
       e.release(under)
       return out
@@ -418,7 +418,9 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
       P('inside', 'Inside lines', 0, 4, 0.01, 1),
       P('pencil', 'Pencil', 0, 2, 0.01, 1), P('ink', 'Ink', 0, 2, 0.01, 1),
       P('weight', 'Line weight', 0.25, 4, 0.01, 1), P('dark', 'Ink darkness', -1, 1, 0.01, 0),
-      P('tint', 'Ink to colour', 0, 1, 0.01, 0), P('light', 'Highlights', 0, 2, 0.01, 1),
+      // The mixer's "shade brightness" (mixer_bake tint_value) rides with Ink to colour.
+      P('tint', 'Ink to colour', 0, 1, 0.01, 0), P('tint_value', 'Colour brightness', 0.05, 1, 0.01, 0.45),
+      P('light', 'Highlights', 0, 2, 0.01, 1),
     ],
     run(e, src) { return e.pass('copy', e.target(src.w, src.h), { src }) },
   },
