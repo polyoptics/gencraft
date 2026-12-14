@@ -34,6 +34,14 @@ export const MOTION_SIDE = 960
 /** What the drawing tools are asked to draw at: a Run's own size (railRun
  *  RUN_SIDE), so what is drawn here is what a Run finds kept. */
 const RUN_DRAW_SIDE = 8192
+/** The look mixer's shots are drawn at the size the film look was made at
+ *  (the original tool drew and mastered at 1280 x 720), not at the clip's
+ *  full size: its picture is MOTION_SIDE wide, and a 1920 drawing costs over
+ *  twice the time per step for detail the mixer cannot show. The bake at the
+ *  end draws at full size. A loop strip's own play stays at full size, so
+ *  its Run uses the same drawings. (Measured 2026-12-14: a 104-frame chunk
+ *  through the film look, about 30 minutes at 1920.) */
+const MIX_DRAW_SIDE = 1280
 /** Frames kept per engine (small JPEGs): a minute or so of film. */
 const KEEP_FRAMES = 1800
 
@@ -70,6 +78,59 @@ function patch(key: string, p: Partial<MotionView>) {
 
 type Source = Extract<ChainItem, { kind: 'source' }>
 
+// ── Drawn frames kept on disk (IndexedDB), so a reload, or the app closed
+// and opened again, does not put every shot together again: by engine key,
+// the strip they were drawn with, and frame. One strip's frames are kept per
+// engine: once a changed strip has a few frames of its own, the old ones go.
+// Kept as JPEG data urls (blobs read back from storage are not readable in
+// this runtime: CLAUDE.md invariant 6). ──
+const DISK_AFTER = 4
+const hashOf = (t: string): string => {
+  let a = 0xdeadbeef ^ t.length, b = 0x41c6ce57 ^ t.length
+  for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677) }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+  return (b >>> 0).toString(36) + (a >>> 0).toString(36) + t.length.toString(36)
+}
+let diskDb: Promise<IDBDatabase | null> | null = null
+function disk(): Promise<IDBDatabase | null> {
+  diskDb ??= new Promise(resolve => {
+    try {
+      const rq = indexedDB.open('vidbars-motion-frames', 1)
+      rq.onupgradeneeded = () => { rq.result.createObjectStore('frames') }
+      rq.onsuccess = () => resolve(rq.result)
+      rq.onerror = () => resolve(null)
+    } catch { resolve(null) }
+  })
+  return diskDb
+}
+const asked = <T,>(rq: IDBRequest<T>): Promise<T | null> => new Promise(res => { rq.onsuccess = () => res(rq.result); rq.onerror = () => res(null) })
+/** The frames on disk for an engine and strip. */
+async function diskFrames(key: string, sigHash: string): Promise<number[]> {
+  const db = await disk()
+  if (!db) return []
+  const keys = await asked(db.transaction('frames').objectStore('frames').getAllKeys(IDBKeyRange.bound([key, sigHash], [key, sigHash, []])))
+  return (keys ?? []).map(k => (k as [string, string, number])[2])
+}
+async function diskRead(key: string, sigHash: string, frame: number): Promise<string | null> {
+  const db = await disk()
+  if (!db) return null
+  return (await asked(db.transaction('frames').objectStore('frames').get([key, sigHash, frame]))) as string | null
+}
+/** Write frames of one strip; everything else kept for that engine goes. */
+async function diskWrite(key: string, sigHash: string, frames: [number, string][], sweep: boolean): Promise<void> {
+  const db = await disk()
+  if (!db) return
+  const tx = db.transaction('frames', 'readwrite')
+  const st = tx.objectStore('frames')
+  if (sweep) {
+    st.delete(IDBKeyRange.bound([key], [key, sigHash], false, true))
+    st.delete(IDBKeyRange.bound([key, sigHash, []], [key, []], true, false))
+  }
+  for (const [f, url] of frames) st.put(url, [key, sigHash, f])
+  await new Promise<void>(res => { tx.oncomplete = () => res(); tx.onerror = () => res(); tx.onabort = () => res() })
+}
+
 interface Engine {
   key: string
   items: ChainItem[]
@@ -78,7 +139,12 @@ interface Engine {
   clip: OpenClip | null
   opening: Promise<void> | null
   /** frame → its drawn picture and the strip it was drawn with. */
-  frames: Map<number, { sig: string; blob: Blob }>
+  frames: Map<number, { sig: string; blob: Blob | null; url?: string }>
+  /** The strip whose frames on disk have been looked up (and the look-up). */
+  diskSig: string
+  diskLook: Promise<void> | null
+  /** The strip that has frames on disk written by this engine. */
+  diskWrote: string
   onFrame: ((c: HTMLCanvasElement) => void) | null
   drawing: boolean
   timer: number
@@ -113,11 +179,13 @@ export function motionAttach(key: string, items: ChainItem[] | null, onFrame?: (
     e = {
       key, items, sig: JSON.stringify(items), clipSig, clip: null, opening: null, frames: new Map(),
       onFrame: onFrame ?? null, drawing: false, timer: 0, lastTick: 0, shown: null, gen: 0,
+      diskSig: '', diskLook: null, diskWrote: '',
     }
     engines.set(key, e)
     useClipMotion.setState(s => ({ byKey: { ...s.byKey, [key]: { first: 0, end: 0, fps: 24, frame: 0, playing: false, drawAll: false, drawn: 0, engaged: !!opts.showFirst } } }))
     const made = e
     void ensureOpen(e).then(() => { if (opts.showFirst && engines.get(key) === made) wake(made) })
+    void fromDisk(e)
   }
   if (onFrame) e.onFrame = onFrame
   const sig = JSON.stringify(items)
@@ -186,6 +254,23 @@ export function clipStill(s: { video?: string; clipIn?: number; clipOut?: number
 
 /** Is this engine showing frames of its own (so a still preview steps aside)? */
 export const motionEngaged = (key: string): boolean => !!view(key)?.engaged
+
+/** Take in the frames on disk for the engine's strip as it is now: they count
+ *  as drawn, and are read when shown. Done once per strip. */
+function fromDisk(e: Engine): Promise<void> {
+  if (e.diskSig === e.sig && e.diskLook) return e.diskLook
+  const sig = e.sig
+  e.diskSig = sig
+  e.diskLook = diskFrames(e.key, hashOf(sig)).then(fs => {
+    if (engines.get(e.key) !== e || e.sig !== sig || !fs.length) return
+    for (const f of fs) if (e.frames.get(f)?.sig !== sig) e.frames.set(f, { sig, blob: null })
+    e.diskWrote = sig
+    patch(e.key, { drawn: countDrawn(e) })
+    const v = view(e.key)
+    if (v?.engaged) void show(e, v.frame)
+  })
+  return e.diskLook
+}
 
 function ensureOpen(e: Engine): Promise<void> {
   if (e.clip) return Promise.resolve()
@@ -263,13 +348,23 @@ async function show(e: Engine, frame: number): Promise<void> {
   if (e.shown && e.shown.frame === frame && e.shown.sig === f.sig) return
   e.shown = { frame, sig: f.sig }
   try {
-    const bmp = await createImageBitmap(f.blob)
+    let bmp: ImageBitmap | HTMLImageElement
+    if (f.blob) bmp = await createImageBitmap(f.blob)
+    else {
+      // A frame kept on disk from before a reload.
+      const url = f.url ?? await diskRead(e.key, hashOf(f.sig), frame)
+      if (!url) { e.frames.delete(frame); e.shown = null; patch(e.key, { drawn: countDrawn(e) }); wake(e); return }
+      const img = new Image()
+      img.src = url
+      await img.decode()
+      bmp = img
+    }
     // A newer frame went on show meanwhile.
-    if (e.shown?.frame !== frame || view(e.key)?.frame !== frame) { bmp.close(); return }
+    if (e.shown?.frame !== frame || view(e.key)?.frame !== frame) { if ('close' in bmp) bmp.close(); return }
     const c = document.createElement('canvas')
-    c.width = bmp.width; c.height = bmp.height
+    c.width = 'naturalWidth' in bmp ? bmp.naturalWidth : bmp.width; c.height = 'naturalHeight' in bmp ? bmp.naturalHeight : bmp.height
     c.getContext('2d')!.drawImage(bmp, 0, 0)
-    bmp.close()
+    if ('close' in bmp) bmp.close()
     e.onFrame?.(c)
   } catch { /* a frame that will not decode is drawn again */ }
 }
@@ -306,6 +401,9 @@ async function drawLoop(e: Engine): Promise<void> {
   const gen = e.gen
   await ensureOpen(e)
   for (;;) {
+    if (e.gen !== gen || engines.get(e.key) !== e || !e.clip) return
+    // What is on disk for this strip is not drawn again.
+    await fromDisk(e)
     if (e.gen !== gen || engines.get(e.key) !== e || !e.clip) return
     const f = nextToDraw(e)
     if (f === null) { patch(e.key, { note: undefined }); return }
@@ -348,7 +446,7 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
         const sig = e.sig
         const items = e.items
         const s = items[0] as Source
-        const r = await runChain([{ ...s, url: got.urls[t], video: undefined }, ...items.slice(1)], MOTION_SIDE, false, { drawSide: RUN_DRAW_SIDE })
+        const r = await runChain([{ ...s, url: got.urls[t], video: undefined }, ...items.slice(1)], MOTION_SIDE, false, { drawSide: e.key.startsWith('mix:') ? MIX_DRAW_SIDE : RUN_DRAW_SIDE })
         forgetImage(got.urls[t])
         const failed = aux ? clipChunkError() : null
         if (failed) return failed
@@ -356,11 +454,25 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
         for (const o of r.outputs.slice(1)) o.canvas.width = o.canvas.height = 0
         if (!out) return r.error ?? 'Nothing came out'
         const blob = await new Promise<Blob | null>(res => out.canvas.toBlob(res, 'image/jpeg', 0.88))
+        let kept: string | undefined
+        try { kept = out.canvas.toDataURL('image/jpeg', 0.88) } catch { /* not kept on disk */ }
         out.canvas.width = out.canvas.height = 0
         if (!blob) return 'A frame came back empty'
         if (e.gen !== gen) return null
         e.frames.delete(f)
-        e.frames.set(f, { sig, blob })
+        e.frames.set(f, { sig, blob, url: kept })
+        // To disk once this strip has a few frames (a dial being dragged
+        // draws one frame per value and must not push out a drawn shot).
+        if (sig === e.sig) {
+          const mine = [...e.frames.entries()].filter(([, x]) => x.sig === sig)
+          if (mine.length >= DISK_AFTER) {
+            const put = mine.filter(([, x]) => x.url).map(([n, x]) => [n, x.url!] as [number, string])
+            for (const [, x] of mine) x.url = undefined
+            const sweep = e.diskWrote !== sig
+            e.diskWrote = sig
+            if (put.length) void diskWrite(e.key, hashOf(sig), put, sweep)
+          }
+        }
         // Keep the newest; the oldest go first.
         while (e.frames.size > KEEP_FRAMES) e.frames.delete(e.frames.keys().next().value!)
         patch(e.key, { drawn: sig === e.sig ? done + 1 : countDrawn(e) })
