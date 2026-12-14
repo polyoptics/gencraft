@@ -144,11 +144,21 @@ export function loadImage(url: string): Promise<HTMLImageElement | null> {
     try {
       const src = await resolveMediaUrl(url)
       if (!src) return null
-      const img = new Image()
-      img.decoding = 'async'
-      img.src = src
-      await img.decode()
-      return img.naturalWidth > 0 ? img : null
+      // decode() can refuse a good file when many big frames are decoding at
+      // once (a clip being drawn while previews draw: seen 2026-12-14, shots
+      // stopping with "could not be read" on frames that were whole on
+      // disk). Tried again, a little apart, before it counts as unreadable.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const img = new Image()
+          img.decoding = 'async'
+          img.src = src
+          await img.decode()
+          if (img.naturalWidth > 0) return img
+        } catch { /* tried again below */ }
+        if (attempt >= 3) return null
+        await new Promise(r => setTimeout(r, 300 * (attempt + 1)))
+      }
     } catch { return null }
   })()
   imageCache.set(url, p)

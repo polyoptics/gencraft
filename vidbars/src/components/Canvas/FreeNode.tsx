@@ -459,6 +459,14 @@ export const FreeNode: React.FC<Props> = React.memo(({ id, connectedWindowId = n
         tileIds: hung.tileIds.filter(t => t !== id && !!all[t] && !all[t].pin && !all[t].railDock),
       }
     }
+    // A Film Look tool brings the cards docked to it: the deck of shots and
+    // the Style cards at its foot. Left behind, they come undocked and the
+    // mixer loses its shots (Brian 2026-12-14: "The docked items should stay
+    // docked").
+    if (at && !at.pin && at.type === 'filmMixer') {
+      const { groups, boards } = useBoardsStore.getState()
+      railCarry.current = { windowIds: [], groupIds: dockedCards(at, groups, boards).map(g => g.id), tileIds: [] }
+    }
     wrapperRef.current?.setPointerCapture(e.pointerId)
   }, [id])
 
@@ -819,7 +827,7 @@ export const FreeNode: React.FC<Props> = React.memo(({ id, connectedWindowId = n
       if (snap) updateFreeNode(id, { x: snap.x, y: snap.y })
       // A card reader's carried cards and panels take the same last step.
       const carry = railCarry.current
-      if (snap && cur && carry && (CARD_READER_TYPES.has(cur.type) || cur.type === 'roughCut') && (snap.x !== cur.x || snap.y !== cur.y)) {
+      if (snap && cur && carry && (CARD_READER_TYPES.has(cur.type) || cur.type === 'roughCut' || cur.type === 'filmMixer') && (snap.x !== cur.x || snap.y !== cur.y)) {
         const ddx = snap.x - cur.x, ddy = snap.y - cur.y
         for (const wid of carry.windowIds) useViewport3DStore.getState().moveWindow(wid, ddx, ddy)
         const bs = useBoardsStore.getState()
