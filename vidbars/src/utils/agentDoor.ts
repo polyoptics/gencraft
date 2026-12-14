@@ -2660,6 +2660,25 @@ function mixerOut(m: Mixer): Json {
   }
 }
 
+/** The window as the artist sees it, as a picture: how Claude checks what it
+ *  built. `of`: a part of it ('mixer': the look mixer; or a [data-…] selector);
+ *  nothing: the whole window. Desktop app only. */
+async function lookAtWindow(args: Json): Promise<Json> {
+  const cap = window.vidbarsDesktop?.capture
+  if (!cap) throw new Error('A picture of the window needs the VidBars desktop app (restarted since this was added).')
+  const of = typeof args.of === 'string' ? args.of : ''
+  const sel = of === 'mixer' ? '[data-look-mixer]' : /^\[data-[a-z0-9-]+(="[^"\]]*")?\]$/.test(of) ? of : ''
+  if (of && !sel) throw new Error('of: "mixer", or one [data-…] selector.')
+  const el = sel ? document.querySelector(sel) : null
+  if (sel && !el) throw new Error(`Nothing on screen matches ${of}.`)
+  const r = el?.getBoundingClientRect()
+  const rect = r ? { x: Math.max(0, r.left), y: Math.max(0, r.top), width: Math.min(window.innerWidth, r.right) - Math.max(0, r.left), height: Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top) } : null
+  if (rect && (rect.width < 2 || rect.height < 2)) throw new Error(`${of} is off screen.`)
+  const url = await cap(rect, typeof args.max === 'number' ? args.max : 1600)
+  if (!url) throw new Error('The window gave no picture.')
+  return { pictureUrl: url, window: { w: window.innerWidth, h: window.innerHeight }, rect }
+}
+
 function readMixer(args: Json): Json {
   const m = mixerNamed(args.toolId)
   agentPoint(say(args, 'Reading the look mixer'), mixerMid(m))
@@ -3517,7 +3536,7 @@ const OPS: Record<string, (args: Json) => Json | Promise<Json>> = { list: listCa
   poolRead: readPool,
   promptsRead: readPrompts, promptsEdit: editPrompts,
   stripRead: readStrip, stripEdit: editStrip, stripRun: runStrip, stripStyle: styleOfStrip,
-  mixRead: readMixer, mixEdit: editMixer, mixBake: bakeMixer,
+  mixRead: readMixer, mixEdit: editMixer, mixBake: bakeMixer, look: lookAtWindow,
   viewerRead: readViewer, viewerShow: showInViewer,
   cutRead: readCut, cutEdit: editCut, cutPicks: picksDeck,
   fxList: listEffects, fxRead: readEffects, fxAdd: addEffects, fxEdit: editEffects, fxSave: saveEffects,

@@ -73,6 +73,8 @@ export interface VidbarsDesktop {
   mixerThumb?(seg: number): Promise<string | null>
   mixerFrame?(job: { seg: number; i: number; look: Record<string, number> | null; card: boolean }):
     Promise<{ url?: string; loading?: boolean; error?: string }>
+  /** This window as a JPEG data url (a part of it: `rect` in CSS px). */
+  capture?(rect: { x: number; y: number; width: number; height: number } | null, max?: number): Promise<string | null>
   sketchRun?(job: {
     op: 'depth' | 'segment' | 'lines' | 'formhatch' | 'bghatch' | 'look'; frames: string[]
     /** op 'look': which drawing look (sketch_server.py LOOKS). */

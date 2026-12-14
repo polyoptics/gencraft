@@ -85,6 +85,7 @@ contextBridge.exposeInMainWorld('vidbarsDesktop', {
   /** Depth / Segment: run sketchLook's depth or matte tool on pictures
    *  (data urls; several = a short sequence). Resolves { frames } for depth,
    *  { objects: { name: [...] } } for segment, or { error }; with `log`. */
+  capture: (rect, max) => ipcRenderer.invoke('vb:capture', rect, max),
   sketchRun: (job) => ipcRenderer.invoke('vb:sketch-run', job),
   sketchClip: (u) => ipcRenderer.invoke('vb:sketch-clip', u),
   sketchClipFrames: (c) => ipcRenderer.invoke('vb:sketch-clip-frames', c),

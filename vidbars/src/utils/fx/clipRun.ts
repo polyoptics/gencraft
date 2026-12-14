@@ -25,11 +25,15 @@ const ASK_FRAMES = 900
 /** One clip job at a time, whoever asks (a Run, the motion preview, the
  *  mixer): the drawing tools' chunk (setClipChunk) is one for the page. */
 let lane: Promise<unknown> = Promise.resolve()
+let inLane = 0
 export function clipLane<T>(job: () => Promise<T>): Promise<T> {
-  const p = lane.then(job)
+  inLane++
+  const p = lane.then(job).finally(() => { inLane-- })
   lane = p.catch(() => undefined)
   return p
 }
+/** Someone else is waiting for the lane (a long job gives way between frames). */
+export const clipLaneWaiting = (): boolean => inLane > 1
 
 export type ClipMade = { url: string; w: number; h: number; video?: true } | { error: string } | { stopped: true }
 

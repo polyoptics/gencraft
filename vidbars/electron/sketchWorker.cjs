@@ -49,7 +49,7 @@ const toDataUrl = f => 'data:image/png;base64,' + fs.readFileSync(f).toString('b
 
 /** A long-running Python worker (one JSON request per line, one reply per
  *  line), started on first use and again after it stops. */
-function worker(label, python, args) {
+function worker(label, python, args, env = {}) {
   let proc = null, ready = null, nextId = 1, tail = ''
   const waiting = new Map()
   const start = () => {
@@ -57,7 +57,7 @@ function worker(label, python, args) {
     ready = new Promise((resolve, reject) => {
       proc = spawn(python, ['-u', ...args], {
         cwd: HOME, windowsHide: true,
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8', HF_HUB_DISABLE_TELEMETRY: '1', HF_HUB_DISABLE_SYMLINKS_WARNING: '1' },
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', HF_HUB_DISABLE_TELEMETRY: '1', HF_HUB_DISABLE_SYMLINKS_WARNING: '1', ...env },
       })
       tail = ''
       proc.stderr.on('data', d => { tail = (tail + d).slice(-4000) })
@@ -96,7 +96,17 @@ function worker(label, python, args) {
 
 const sketch = worker('sketch worker', PYTHON, [SERVER, SKETCH, path.join(HOME, 'cache')])
 const sam3 = worker('SAM 3 worker', SAM3_PYTHON, [SAM3_SERVER, path.join(HOME, 'cache'), SKETCH])
+// Three of the same worker, so that nothing quick waits behind something slow:
+//   sketch  draws clips (a chunk of a shot is minutes of drawing),
+//   live    draws single pictures (a still, a frame picked to look at: seconds),
+//   reader  only READS what is already drawn (VIDBARS_PEEK): every ask goes to
+//           it first, and comes back at once when the drawing is kept.
+// Before, all three were one line: a dial moved on a drawn shot waited for
+// whatever shot was being drawn ahead to finish its step.
+const live = worker('sketch worker (pictures)', PYTHON, [SERVER, SKETCH, path.join(HOME, 'cache')])
+const reader = worker('sketch reader', PYTHON, [SERVER, SKETCH, path.join(HOME, 'cache')], { VIDBARS_PEEK: '1' })
 let queue = Promise.resolve()
+let liveQueue = Promise.resolve()
 
 // ------------------------------------------------------------------ clips
 // A video card's frames, for a Run over the whole clip: read out of the
@@ -247,13 +257,23 @@ function frameFiles(frames) {
  *   lines / formhatch / bghatch  { frames: [{ layer: dataUrl }], colors }
  *   or { error }.
  */
-function run(job) {
-  const p = queue.then(() => runNow(job))
-  queue = p.catch(() => {})
+async function run(job) {
+  // What is kept comes back at once, whatever is being drawn.
+  const hit = await runNow(job, reader).catch(() => null)
+  if (hit && !hit.error) return hit
+  if (job.peekOnly) return { miss: true }
+  if (job.clip) {
+    const p = queue.then(() => runNow(job, sketch))
+    queue = p.catch(() => {})
+    return p
+  }
+  const p = liveQueue.then(() => runNow(job, live))
+  liveQueue = p.catch(() => {})
   return p
 }
 
-async function runNow({ op, look, frames, clip, objects, side, dials, engine, whole, scale }) {
+async function runNow({ op, look, frames, clip, objects, side, dials, engine, whole, scale }, sketch) {
+  const peek = sketch === reader
   if (!available()) return { error: `sketchLook tools not found at ${POKT}`, log: '' }
   if (!OPS.has(op)) return { error: `unknown op ${op}`, log: '' }
   if (!frames?.length && !clip) return { error: 'no frames', log: '' }
@@ -262,6 +282,8 @@ async function runNow({ op, look, frames, clip, objects, side, dials, engine, wh
     // A clip's chunk (by its clip id and range: one sequence, its results
     // handed back as files: a chunk's worth of data urls would be far too
     // much to pass about), or the page's own pictures.
+    // (Reading only: a chunk whose frames are not out of the file yet has nothing kept.)
+    if (peek && clip && !fs.existsSync(path.join(CLIPS, clip.id, String(clip.start).padStart(6, '0') + '_' + clip.count, 'done'))) return { error: 'not kept' }
     const { hash, paths } = clip
       ? { hash: crypto.createHash('sha1').update(`clip|${clip.id}|${clip.start}|${clip.count}`).digest('hex').slice(0, 20),
           paths: await clipChunk(clip.id, clip.start, clip.count) }
@@ -273,7 +295,10 @@ async function runNow({ op, look, frames, clip, objects, side, dials, engine, wh
       ((op === 'bghatch' || op === 'look') && objects))
     let used = finds ? (engine !== 'dino' && sam3Available() ? 'sam3' : 'dino') : undefined
     let note = ''
-    if (used === 'sam3') {
+    if (used === 'sam3' && peek) {
+      // SAM 3's own worker is not asked when only reading: its masks are read where the drawing kept them.
+      if (op === 'segment') return { error: 'not kept' }
+    } else if (used === 'sam3') {
       const r = await sam3.request({ op: 'segment', src: hash, frames: paths, objects })
       if (r.error) { used = 'dino'; note = `SAM 3 failed (${r.error}); used Grounding DINO + SAM2\n${r.log || ''}` }
       else if (op === 'segment') {
@@ -289,7 +314,7 @@ async function runNow({ op, look, frames, clip, objects, side, dials, engine, wh
     let reply = await sketch.request(job)
     // Out of GPU memory (another program, or SAM 3's worker, holding it): free what this worker caches and try
     // once more, rather than hand back a drawing that is not there.
-    if (reply.error && /out of memory|CUDA error|cudaMalloc|CUBLAS_STATUS_ALLOC/i.test(`${reply.error}
+    if (!peek && reply.error && /out of memory|CUDA error|cudaMalloc|CUBLAS_STATUS_ALLOC/i.test(`${reply.error}
 ${reply.log || ''}`)) {
       note += `ran out of GPU memory (${reply.error}); tried again
 `
@@ -315,6 +340,8 @@ ${reply.log || ''}`)) {
 
 function stop() {
   sketch.stop()
+  live.stop()
+  reader.stop()
   sam3.stop()
 }
 

@@ -284,6 +284,18 @@ function getDragIcon() {
 }
 
 function registerBridge() {
+  // The window as a picture (the agent doorway's `look`: Claude checks what it
+  // built the way the artist sees it). Only this app's own window, only its
+  // own page asks; `rect` (CSS px) is a part of it; at most `max` px wide.
+  ipcMain.handle('vb:capture', async (e, rect, max) => {
+    if (!fromApp(e)) return null
+    const ok = rect && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(rect[k])) && rect.width > 0 && rect.height > 0
+    const img = await e.sender.capturePage(ok ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : undefined)
+    const w = Math.max(200, Math.min(2400, Number.isFinite(max) ? max : 1600))
+    const out = img.getSize().width > w ? img.resize({ width: w, quality: 'better' }) : img
+    return 'data:image/jpeg;base64,' + out.toJPEG(82).toString('base64')
+  })
+
   ipcMain.handle('vb:reveal', (e, p) => {
     const abs = fromApp(e) && realPath(p)
     if (!abs) return false
@@ -336,7 +348,7 @@ function registerBridge() {
     const num = o => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => Number.isFinite(v)).map(([k2, v]) => [String(k2), v]))
     const sj = job.scale && typeof job.scale === 'object' ? job.scale : null
     const scale = sj ? { ref: Number.isFinite(sj.ref) ? sj.ref : undefined, lo: Number.isFinite(sj.lo) ? sj.lo : undefined, view: num(sj.view), fixed: num(sj.fixed) } : undefined
-    return require('./sketchWorker.cjs').run({ op: job.op, look, frames: clip ? undefined : frames, clip, objects, dials, side, engine, whole: job.whole === true, scale })
+    return require('./sketchWorker.cjs').run({ op: job.op, look, frames: clip ? undefined : frames, clip, objects, dials, side, engine, whole: job.whole === true, scale, peekOnly: job.peekOnly === true })
   })
 
   // A video card baked through the sketch looks (utils/fx/clipRun): the page

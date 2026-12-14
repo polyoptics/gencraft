@@ -24,10 +24,10 @@
 // for every frame shown. Transient: nothing here is saved.
 
 import { create } from 'zustand'
-import { forgetImage, runChain, type ChainItem } from './chain'
+import { forgetImage, runChain, warmChain, type ChainItem } from './chain'
 import { clipChunkError, setClipChunk, stripNeedsAux } from './aiEffects'
 import { clipChunks, openClip, type ClipChunkPlan, type OpenClip } from './clipSource'
-import { clipLane } from './clipRun'
+import { clipLane, clipLaneWaiting } from './clipRun'
 
 /** The long edge a played frame is composited at. */
 export const MOTION_SIDE = 960
@@ -423,6 +423,8 @@ function wake(e: Engine) {
   void drawLoop(e).finally(() => { e.drawing = false })
 }
 
+const drawSideOf = (e: Engine): number => (e.key.startsWith('mix:') ? MIX_DRAW_SIDE : RUN_DRAW_SIDE)
+
 async function drawLoop(e: Engine): Promise<void> {
   const gen = e.gen
   await ensureOpen(e)
@@ -435,6 +437,15 @@ async function drawLoop(e: Engine): Promise<void> {
     if (f === null) { patch(e.key, { note: undefined }); return }
     const chunk = clipChunks(e.clip.first, e.clip.end, e.clip.n).find(c => f >= c.start && f < c.start + c.count)
     if (!chunk) return
+    // The slow part first, off the clip lane: the drawing tools draw the chunk
+    // (minutes), while other shots' frames go on being put together. Then
+    // its frames are put together from what was drawn (quick).
+    if (e.clip.workerId && stripNeedsAux(e.items)) {
+      const v = view(e.key)
+      if (v && !v.note) patch(e.key, { note: `Drawing frame ${Math.max(1, chunk.start - v.first + 1)} of ${v.end - v.first}` })
+      await warmChain(e.items, { id: e.clip.workerId, start: chunk.lo, count: chunk.hi - chunk.lo }, Math.max(e.clip.w, e.clip.h), drawSideOf(e))
+      if (e.gen !== gen || engines.get(e.key) !== e || !e.clip) return
+    }
     const err = await drawChunk(e, chunk, f, gen)
     if (err) { patch(e.key, { error: err, note: undefined, playing: false, drawAll: false }); window.clearInterval(e.timer); return }
   }
@@ -455,12 +466,17 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
       if (!clip.workerId) { got.release(); return 'The drawing cards play in the VidBars desktop app' }
       setClipChunk({ id: clip.workerId, start: ch.lo, count: ch.hi - ch.lo, total: clip.n, urls: got.urls })
     }
+    let made = 0
     try {
       for (;;) {
         if (e.gen !== gen || engines.get(e.key) !== e) return null
         const f = nextToDraw(e)
         // Wanted next is in another chunk: let go of this one.
         if (f === null || f < ch.start || f >= ch.start + ch.count) return null
+        // Drawing ahead gives way to whoever else waits for the lane (a shot
+        // being looked at, a dial just moved), a few frames at a time.
+        if (made >= 8 && clipLaneWaiting() && !view(e.key)?.playing) return null
+        made++
         const t = f - ch.lo
         if (t >= got.urls.length) {
           // The file holds fewer frames than its header said: it ends here.
@@ -472,7 +488,7 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
         const sig = e.sig
         const items = e.items
         const s = items[0] as Source
-        const r = await runChain([{ ...s, url: got.urls[t], video: undefined }, ...items.slice(1)], MOTION_SIDE, false, { drawSide: e.key.startsWith('mix:') ? MIX_DRAW_SIDE : RUN_DRAW_SIDE })
+        const r = await runChain([{ ...s, url: got.urls[t], video: undefined }, ...items.slice(1)], MOTION_SIDE, false, { drawSide: drawSideOf(e) })
         forgetImage(got.urls[t])
         const failed = aux ? clipChunkError() : null
         if (failed) return failed

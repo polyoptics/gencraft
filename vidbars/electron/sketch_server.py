@@ -256,6 +256,31 @@ def short(obj):
     return hashlib.sha1(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:12]
 
 
+# A second copy of this worker only READS what is kept (VIDBARS_PEEK=1): VidBars asks it first, so a result that is
+# already drawn comes back at once while this one is minutes into drawing something else. Anything that would have
+# to be made stops with NotKept, and the ask goes to the drawing worker's line instead.
+PEEK = os.environ.get("VIDBARS_PEEK") == "1"
+
+
+class NotKept(Exception):
+    pass
+
+
+def kept_only():
+    if PEEK:
+        raise NotKept("not drawn yet")
+
+
+if PEEK:
+    _makedirs = os.makedirs
+
+    def _kept_dirs(p, *a, **k):
+        if not os.path.isdir(p):
+            raise NotKept("not drawn yet")
+
+    os.makedirs = _kept_dirs
+
+
 def put_frames(folder, frames, side=None):
     """frames (paths) as folder/NNNN.png, BGR (alpha dropped); side: long edge at most this."""
     os.makedirs(folder, exist_ok=True)
@@ -263,6 +288,7 @@ def put_frames(folder, frames, side=None):
         f = os.path.join(folder, "%04d.png" % i)
         if os.path.exists(f):
             continue
+        kept_only()
         img = cv2.imread(p, cv2.IMREAD_COLOR)
         if img is None:
             raise ValueError("could not read frame %d" % i)
@@ -285,6 +311,7 @@ def clip_like(root, name, side=None):
     """clips/<name>/ holding the picture's frames (scaled to side), made once."""
     d = os.path.join(root, "clips", name)
     if not os.path.isdir(d):
+        kept_only()
         srcs = sorted(os.listdir(os.path.join(root, "clips", "src")))
         put_frames(d + ".tmp", [os.path.join(root, "clips", "src", f) for f in srcs], side)
         os.replace(d + ".tmp", d)
@@ -296,6 +323,7 @@ def op_depth(req):
     root = base(req)
     res = os.path.join(root, "res", "depth")
     if not os.path.isdir(res):
+        kept_only()
         ds = [np.load(p) for p in ensure_depth(root)]
         lo, hi = np.percentile(np.stack(ds[::max(1, len(ds) // 20)]), [1, 99])
         os.makedirs(res + ".tmp", exist_ok=True)
@@ -413,6 +441,7 @@ def segment_clip(req):
         clip = "wh"
         mdir = os.path.join(root, "clips", clip + "_matte")
         if not os.path.isdir(mdir):
+            kept_only()
             clip_like(root, clip)
             d = os.path.join(root, "clips", clip)
             for o in ("figure", "picture"):
@@ -427,12 +456,14 @@ def segment_clip(req):
     if req.get("engine") == "sam3":
         clip = "s3_" + short(objs)
         if not os.path.exists(os.path.join(root, "clips", clip + "_done.json")):
+            kept_only()
             raise ValueError("SAM 3 has not segmented this picture")
         clip_like(root, clip)
         return root, clip, objs
     clip = "mi_" + short(objs)  # mi: every instance (m_ was matte_auto's one per object)
     done = os.path.join(root, "clips", clip + "_done.json")
     if not os.path.exists(done):
+        kept_only()
         clip_like(root, clip)
         json.dump(find_instances(root, clip, objs), open(done, "w"))
     return root, clip, objs
@@ -597,6 +628,7 @@ def subject_scales(root, mclip, req):
         long = clip + "_m4"
         ldir = os.path.join(root, "clips", long + "_matte")
         if not os.path.isdir(ldir):
+            kept_only()
             for e in os.listdir(mdir):
                 if os.path.isdir(os.path.join(mdir, e)):
                     os.makedirs(os.path.join(ldir, e), exist_ok=True)
@@ -653,6 +685,7 @@ def op_lines(req):
     k = VB_K[0] = res_factor(root, side)
     res = os.path.join(root, "res", "lines_%d_%s_%s" % (side, mclip, size_key(req, dials, k)))
     if not os.path.isdir(res):
+        kept_only()
         clip = look_clip(root, mclip, side)
         n = len(os.listdir(os.path.join(root, "clips", clip)))
         use_scales(root, *subject_scales(root, mclip, req))
@@ -673,6 +706,7 @@ def ensure_depth(root):
     """The picture's depth (tools/depth.py on all its frames, once): the .npy paths."""
     dd = os.path.join(root, "clips", "d_depth")
     if not os.path.isdir(dd) or not os.listdir(dd):
+        kept_only()
         clip_like(root, "d")
         run_tool(os.path.join(TOOLS, "depth.py"), root, ["d"])
     return [os.path.join(dd, f) for f in sorted(os.listdir(dd))]
@@ -704,6 +738,7 @@ def look_clip(root, mclip, side, depth=False, pad=False):
     name = "l%d_%s%s%s" % (side, mclip or "none", "_p" if pad else "", "_e%d" % e if e else "")
     d = clip_like(root, name, side)
     if e and not os.path.exists(os.path.join(root, "clips", name + "_edge.json")):
+        kept_only()
         for f in sorted(os.listdir(d)):
             p = os.path.join(d, f)
             cv2.imwrite(p, cv2.copyMakeBorder(cv2.imread(p), e, e, e, e, cv2.BORDER_REFLECT))
@@ -765,6 +800,7 @@ def op_formhatch(req):
     kf = VB_K[0] = res_factor(root, side)
     res = os.path.join(root, "res", "formhatch_%d_%s_%s" % (side, mclip, size_key(req, dials, kf)))
     if not os.path.isdir(res):
+        kept_only()
         clip = look_clip(root, mclip, side, depth=True, pad=True)
         n_src = len(os.listdir(os.path.join(root, "clips", "src")))
         old = list(sys.path)
@@ -826,6 +862,7 @@ def op_bghatch(req):
     kf = VB_K[0] = res_factor(root, side)
     res = os.path.join(root, "res", "bghatch_%d_%s_%s" % (side, mclip or "none", size_key(req, dials, kf)))
     if not os.path.isdir(res):
+        kept_only()
         clip = look_clip(root, mclip, side, depth=True, pad=True)
         n_src = len(os.listdir(os.path.join(root, "clips", "src")))
         old = list(sys.path)
@@ -954,6 +991,7 @@ def op_marks(req):
     kf = VB_K[0] = res_factor(root, side)
     res = os.path.join(root, "res", "%s_%d_%s_%d_%s" % (look, side, mclip or "none", where, size_key(req, dials, kf)))
     if not os.path.isdir(res):
+        kept_only()
         sub = dict(req, dials={}, side=side, scale=req.get("scale"))
         n_src = len(os.listdir(os.path.join(root, "clips", "src")))
         lclip = look_clip(root, mclip, side, depth=True, pad=True)
@@ -1065,6 +1103,7 @@ def op_look(req):
     kf = VB_K[0] = res_factor(root, side)
     res = os.path.join(root, "res", "%s_%d_%s_%s" % (req["look"], side, mclip or "none", size_key(req, dials, kf)))
     if not os.path.isdir(res):
+        kept_only()
         clip = look_clip(root, mclip, side, depth=True, pad=True)
         n_src = len(os.listdir(os.path.join(root, "clips", "src")))
         out = os.path.join(root, "out", spec["out"])
@@ -1120,8 +1159,9 @@ def prune(days=3):
 
 
 def main():
-    prune()
-    warm_models()
+    if not PEEK:
+        prune()
+        warm_models()
     OUT.write(json.dumps({"ready": True}) + "\n")
     OUT.flush()
     for line in sys.stdin:

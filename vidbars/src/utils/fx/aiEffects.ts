@@ -137,29 +137,36 @@ const lastShown = new Map<string, string>()
 // moved on) is taken out before it starts, so the worker never draws a
 // value nobody is looking at any more. `firm`: a Run, a save or a clip is
 // waiting on it; it is never taken out.
-interface Job { key: string; slot?: string; owner?: string; firm: boolean; run: () => Promise<void>; done: () => void }
+// Two lines, as the desktop app has two drawing workers: `clip` for a clip's
+// chunks (minutes of drawing each) and `live` for single pictures (seconds),
+// so a still or a frame picked to look at never waits behind a shot being
+// drawn ahead.
+interface Job { key: string; slot?: string; owner?: string; firm: boolean; lane?: 'clip' | 'live'; run: () => Promise<void>; done: () => void }
 const waiting: Job[] = []
-let current: Job | null = null
+const running: { clip: Job | null; live: Job | null } = { clip: null, live: null }
 
 /** The cards with something waiting or being made (their faces show it). */
 function publishBusy() {
   const busy: Record<string, 'drawing' | 'waiting'> = {}
   // Waiting first, so a card with one ask being made and another in line reads as drawing.
   for (const j of waiting) if (j.owner) busy[j.owner] = 'waiting'
-  if (current?.owner) busy[current.owner] = 'drawing'
+  for (const j of [running.clip, running.live]) if (j?.owner) busy[j.owner] = 'drawing'
   const was = useAuxStore.getState().busy
   const a = Object.keys(busy), b = Object.keys(was)
   if (a.length !== b.length || a.some(k => was[k] !== busy[k])) useAuxStore.setState({ busy })
 }
 
 function pump() {
-  if (current) return
-  const j = waiting.shift()
-  if (!j) { publishBusy(); return }
-  current = j
+  for (const lane of ['clip', 'live'] as const) {
+    if (running[lane]) continue
+    const at = waiting.findIndex(w => (w.lane ?? 'live') === lane)
+    if (at < 0) continue
+    const j = waiting.splice(at, 1)[0]
+    running[lane] = j
+    // (Started a tick later: an ask is still being set up when it is first in line.)
+    void Promise.resolve().then(() => j.run()).catch(() => {}).finally(() => { running[lane] = null; j.done(); pump() })
+  }
   publishBusy()
-  // (Started a tick later: an ask is still being set up when it is first in line.)
-  void Promise.resolve().then(() => j.run()).catch(() => {}).finally(() => { current = null; j.done(); pump() })
 }
 
 function enqueue(job: Omit<Job, 'done'>): Promise<void> {
@@ -479,12 +486,8 @@ function askChunk(r: Req, stepId: string): Promise<void> {
   }
   let p = chunkFiles.has(r.key) ? Promise.resolve() : asked.get(whole)
   if (!p) {
-    p = enqueue({ key: whole, owner: stepId, firm: true, run: () => (async () => {
-      const run = window.vidbarsDesktop?.sketchRun
-      if (!run) { all({ error: 'Runs in the VidBars desktop app' }); return }
-      say(stepId, `Drawing frames ${c.start + 1}–${c.start + c.count} of ${c.total}…`)
-      const res = await run({ ...r.job, frames: [], clip: { id: c.id, start: c.start, count: c.count } })
-      say(stepId, '')
+    type Res = Awaited<ReturnType<NonNullable<NonNullable<typeof window.vidbarsDesktop>['sketchRun']>>>
+    const take = (res: Res) => {
       if (res.error) { console.warn(`[fx] ${r.what}:`, res.error, res.log); all({ error: res.error }); return }
       const scales = (res as { scales?: Record<string, number> }).scales
       for (let j = 0; j < c.count; j++) {
@@ -493,7 +496,21 @@ function askChunk(r: Req, stepId: string): Promise<void> {
           : (res.frames?.[j] ?? {}) as Record<string, string>
         chunkFiles.set(`${whole}#${j}`, { files, colors: res.colors as unknown as LineColors, scales })
       }
-    })().catch(err => all({ error: String(err?.message ?? err) })) })
+    }
+    const job = { ...r.job, frames: [], clip: { id: c.id, start: c.start, count: c.count } }
+    p = (async () => {
+      const run = window.vidbarsDesktop?.sketchRun
+      if (!run) { all({ error: 'Runs in the VidBars desktop app' }); return }
+      // What is already drawn is read at once, without a place in the line.
+      const kept_ = await run({ ...job, peekOnly: true } as typeof job).catch(() => null) as (Res & { miss?: boolean }) | null
+      if (kept_ && !kept_.miss && !kept_.error) { take(kept_); return }
+      await enqueue({ key: whole, owner: stepId, firm: true, lane: 'clip', run: async () => {
+        say(stepId, `Drawing frames ${c.start + 1}–${c.start + c.count} of ${c.total}…`)
+        const res = await run(job)
+        say(stepId, '')
+        take(res)
+      } })
+    })().catch(err => all({ error: String(err?.message ?? err) }))
     asked.set(whole, p)
     void p.finally(() => asked.delete(whole))
   }
@@ -506,6 +523,42 @@ function askChunk(r: Req, stepId: string): Promise<void> {
     keep(r.key, { imgs, colors: k.colors, scales: k.scales })
     shown.push(r.key)
   })
+}
+
+/** Have the drawing tools draw everything a clip's chunk needs, WITHOUT the
+ *  chunk being the one the page is putting together (setClipChunk): a shot
+ *  drawn ahead waits here, off the clip lane, so another shot's frames can be
+ *  put together meanwhile. What it draws is kept by the worker; the chunk's
+ *  own pass then reads it at once. `natural`: the clip's long edge. */
+const warming = new Map<string, Promise<void>>()
+export function warmAux(steps: AuxStep[], c: { id: string; start: number; count: number }, natural: number, side: number): Promise<void> {
+  const run = window.vidbarsDesktop?.sketchRun
+  if (!run) return Promise.resolve()
+  drawSide = Math.max(LINE_SIDE, Math.min(side, natural, 4096))
+  const base = `clip:${c.id}:${c.start}:${c.count}`
+  const jobs: Promise<void>[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < steps.length; i++) {
+    if (!isAuxKind(steps[i].effect) && !steps[i].inputs?.length) continue
+    for (const r of requests(steps, i, base) ?? []) {
+      if (seen.has(r.key)) continue
+      seen.add(r.key)
+      const key = `warm|${r.key}`
+      let p = warming.get(key)
+      if (!p) {
+        const job = { ...r.job, frames: [], clip: { id: c.id, start: c.start, count: c.count } }
+        const owner = steps[i].id
+        p = (async () => {
+          const kept_ = await run({ ...job, peekOnly: true } as typeof job).catch(() => null) as { miss?: boolean; error?: string } | null
+          if (kept_ && !kept_.miss && !kept_.error) return
+          await enqueue({ key, owner, firm: true, lane: 'clip', run: async () => { await run(job).catch(() => null) } })
+        })().finally(() => warming.delete(key))
+        warming.set(key, p)
+      }
+      jobs.push(p)
+    }
+  }
+  return Promise.all(jobs).then(() => undefined)
 }
 
 /** The needs of every step for every source, gathered before drawing. */
