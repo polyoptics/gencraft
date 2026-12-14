@@ -19,11 +19,12 @@
 // not, so pressing the rail's body, a header's empty end or the arrow band
 // outside its button moves the rail with FreeNode's own drag.
 
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useFreeNodeStore, type FreeNodeData } from '../../store/freeNodeStore'
 import { motionDrawAll, motionPlay, motionRest, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
 import { useRailRunStore } from '../../store/railRunStore'
+import { useAuxStore } from '../../utils/fx/aiEffects'
 import { useRailUiStore } from '../../store/railUiStore'
 import { RAIL_GEOM, RAIL_TRAY, isRail, railDropTarget, railLayout, railMembers, railRows, type RailColumn, type RailDropTarget, type RailSlot, type Rect } from '../../utils/rail'
 import { clientToCanvas, createEffectCard } from '../../utils/fx/createEffect'
@@ -362,6 +363,12 @@ export const RailBody: React.FC<{
           fontSize: 11 * u, color: 'rgba(255,255,255,0.42)',
         }}>Results land here</div>
       )}
+
+      {/* ── What each card made: the picture after it, over the card. ── */}
+      {L.columns.map(col => {
+        const card = col.kind === 'card' && col.made ? members?.get(col.slotId)?.[0] : undefined
+        return card && col.made ? <MadeTile key={`made-${col.slotId}`} card={card} rect={loc(col.made)} u={u} canvas={preview?.steps?.get(card.id)} /> : null
+      })}
 
       {/* ── Headers. ── */}
       {L.columns.map(col => {
@@ -709,6 +716,58 @@ const RoleHead: React.FC<{
 
       {warning && (
         <span data-rail-warning title={warning} style={{ flex: '0 0 auto', color: C.amber, fontSize: 12 * u, lineHeight: 1 }}>{WARN}</span>
+      )}
+    </div>
+  )
+}
+
+/** The picture a card made: the strip's picture as it stands after that
+ *  card, over the card itself, so the row of them reads left to right as
+ *  the picture being built (Brian 2026-12-14: "It's not showing me what
+ *  I'm building"). Dim with a word while there is none; the kind's colour
+ *  sweeps down it while the card draws. Not a control. */
+const MadeTile: React.FC<{ card: FreeNodeData; rect: Local; u: number; canvas?: HTMLCanvasElement }> = ({ card, rect, u, canvas }) => {
+  const kind = effectKindOf(card)
+  const fam = effectFamily(kind)
+  const busy = useAuxStore(s => s.busy[card.id])
+  const tone = useAuxStore(s => s.tone[card.id] ?? '')
+  const off = !!card.effect?.off
+  const host = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = host.current
+    if (!el) return
+    if (!canvas) { el.replaceChildren(); return }
+    // A copy: the same canvas cannot sit in two places (a Viewer may hold it).
+    const c = document.createElement('canvas')
+    c.width = canvas.width; c.height = canvas.height
+    c.getContext('2d')?.drawImage(canvas, 0, 0)
+    c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:contain'
+    el.replaceChildren(c)
+  }, [canvas])
+  const word = off ? 'Switched off' : busy === 'drawing' ? 'Drawing…' : busy === 'waiting' ? 'Waiting its turn'
+    : tone === 'error' ? 'Could not draw' : tone === 'need' ? 'Needs a card' : canvas ? '' : 'Nothing yet'
+  return (
+    <div data-rail-made={card.id} data-rail-made-state={word || 'made'} style={{
+      position: 'absolute', ...rect, boxSizing: 'border-box', borderRadius: 8 * u, overflow: 'hidden',
+      background: '#0e0f16', border: `${1.5 * u}px solid ${fam.color}`, pointerEvents: 'none',
+    }}>
+      <div ref={host} style={{ position: 'absolute', inset: 0, opacity: off || tone ? 0.3 : busy === 'waiting' ? 0.45 : 1 }} />
+      {busy === 'drawing' && !off && (
+        <div style={{
+          position: 'absolute', left: 0, right: 0, top: 0, height: '100%', transformOrigin: 'top',
+          background: `linear-gradient(${fam.color}00, ${fam.color}aa)`, borderBottom: `${2 * u}px solid ${fam.color}`,
+          animation: 'fx-made 1.6s ease-in-out infinite',
+        }} />
+      )}
+      <span style={{
+        position: 'absolute', left: 5 * u, top: 5 * u, padding: `${1.5 * u}px ${4 * u}px`, borderRadius: 3 * u,
+        background: fam.color, color: '#14151c', fontSize: 8 * u, fontWeight: 800, letterSpacing: 0.6 * u, lineHeight: 1,
+      }}>MADE</span>
+      {word && (
+        <span style={{
+          position: 'absolute', left: 0, right: 0, bottom: 0, padding: `${3 * u}px ${6 * u}px`, textAlign: 'center',
+          background: tone === 'error' && !off && !busy ? '#b3262d' : 'rgba(10,11,18,0.72)', color: '#fff', fontSize: 10 * u, fontWeight: 700,
+        }}>{word}</span>
       )}
     </div>
   )

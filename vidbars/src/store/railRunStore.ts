@@ -15,6 +15,9 @@ export interface RailPreview {
   error?: string
   /** A newer preview is being made; `canvas` is still the previous one. */
   running: boolean
+  /** The picture after each effect card of the strip's own row (by card
+   *  id), small: what that card made (RailBody's MADE pictures). */
+  steps?: Map<string, HTMLCanvasElement>
 }
 
 export interface RailRunState {
@@ -62,7 +65,7 @@ export const useRailRunStore = create<RailRunStore>(set => ({
   setPreview: (railId, patch) => set(s => {
     const prev = s.preview[railId] ?? { canvas: null, running: false }
     const next = { ...prev, ...patch }
-    if (next.canvas === prev.canvas && next.error === prev.error && next.running === prev.running) return s
+    if (next.canvas === prev.canvas && next.error === prev.error && next.running === prev.running && next.steps === prev.steps) return s
     return { preview: { ...s.preview, [railId]: next } }
   }),
   setRun: (railId, state) => set(s => ({ run: { ...s.run, [railId]: state } })),
