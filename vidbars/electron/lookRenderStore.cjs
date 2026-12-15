@@ -66,6 +66,18 @@ function frames(engine, look) {
   return { dir, frames: names.filter(n => /^\d{6}\.jpg$/.test(n)).map(n => Number(n.slice(0, 6))), meta: readJson(path.join(dir, 'meta.json')) }
 }
 
+/** A frame VidBars' own window drew before the renderer took the shot over: kept as the renderer's, unless it has it. */
+function keep(engine, look, frame, dataUrl) {
+  if (typeof engine !== 'string' || !engine || engine.length > 400 || !lookId(look) || !Number.isInteger(frame) || frame < 0 || frame > 999999) return false
+  const m = typeof dataUrl === 'string' && /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
+  if (!m) return false
+  const f = frameFile(framesDir(engine, look), frame)
+  if (fs.existsSync(f)) return true
+  fs.mkdirSync(path.dirname(f), { recursive: true })
+  writeFile(f, Buffer.from(m[1], 'base64'))
+  return true
+}
+
 /** Looks a shot no longer wears: all but the two written last go (a changed look draws into a new folder). */
 function sweepFrames(engine, keep) {
   const base = path.join(FRAMES, safe(engine))
@@ -246,7 +258,7 @@ function prune() {
 }
 
 module.exports = {
-  STORE, JOBS, FRAMES, BAKES, RENDERER, readJson, writeJson, writeFile, framesDir, frameFile, frames, sweepFrames, jobDir, readJob, readStatus,
+  STORE, JOBS, FRAMES, BAKES, RENDERER, readJson, writeJson, writeFile, framesDir, frameFile, frames, keep, sweepFrames, jobDir, readJob, readStatus,
   writeStatus, stopAsked, renderer, jobs, openJobs, launch, start, stop, status, prune, jobId, lookId, pidAlive, drawn, collected, cleanJob, first, firstAsked,
 }
 

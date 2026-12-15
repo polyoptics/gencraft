@@ -467,6 +467,10 @@ function registerBridge() {
     if (!fromApp(e)) return null
     try { const f = lookStore().frames(engine, look); return { dir: f.dir, frames: f.frames } } catch { return null }
   })
+  ipcMain.handle('vb:look-render-keep', (e, engine, look, frame, dataUrl) => {
+    if (!fromApp(e)) return false
+    try { return lookStore().keep(engine, look, frame, dataUrl) } catch { return false }
+  })
   ipcMain.handle('vb:look-render-first', (e, id, key) => fromApp(e) && lookStore().first(id, key))
   ipcMain.handle('vb:look-render-collected', (e, id) => fromApp(e) && lookStore().collected(id))
   ipcMain.handle('vb:look-render-resume', (e) => {

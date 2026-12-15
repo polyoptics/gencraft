@@ -68,6 +68,8 @@ export interface VidbarsDesktop {
   } | null>
   /** The frames kept for a shot (by its engine key) through a look: NNNNNN.jpg in `dir`. */
   lookRenderFrames?(engine: string, look: string): Promise<{ dir: string; frames: number[] } | null>
+  /** A frame this window drew itself, kept as the renderer's for that shot and look. */
+  lookRenderKeep?(engine: string, look: string, frame: number, dataUrl: string): Promise<boolean>
   /** Draw this shot of a job next (the one being looked at). */
   lookRenderFirst?(id: string, key: string): Promise<boolean>
   /** A finished bake's results are on the canvas now. False when they already were. */
