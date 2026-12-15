@@ -143,6 +143,22 @@ async function diskWrite(key: string, sigHash: string, frames: [number, string][
 // them in as drawn, like its own frames on disk, and reads each when it is shown. ──
 /** The file of frame `f` in a renderer's folder. */
 const renderFile = (dir: string, f: number): string => `${dir}${dir.includes('\\') ? '\\' : '/'}${String(f).padStart(6, '0')}.jpg`
+/** Frames this window drew itself for a shot and look, handed to the renderer's folder so it does not draw
+ *  them again. Resolves how many it now has from here. */
+export async function handFramesToRenderer(key: string, sigHash: string): Promise<number> {
+  const d = window.vidbarsDesktop
+  if (!d?.lookRenderKeep || !d.lookRenderFrames) return 0
+  const mine = await diskFrames(key, sigHash)
+  if (!mine.length) return 0
+  const has = new Set((await renderFrames(key, sigHash))?.frames ?? [])
+  let n = 0
+  for (const f of mine) {
+    if (has.has(f)) continue
+    const url = await diskRead(key, sigHash, f)
+    if (url && await d.lookRenderKeep(key, sigHash, f, url)) n++
+  }
+  return n
+}
 async function renderFrames(key: string, sigHash: string): Promise<{ dir: string; frames: number[] } | null> {
   const ask = window.vidbarsDesktop?.lookRenderFrames
   if (!ask || !key.startsWith('mix:') || key.includes('~')) return null

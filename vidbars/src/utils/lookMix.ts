@@ -18,7 +18,7 @@ import type { ChainItem } from './fx/chain'
 import { docked, dockedCards, type DockedClip } from './filmShots'
 import { newStyleCard, setStyleItems, styleOf, tweakedItems, type StyleTweaks } from './styleCard'
 import { create } from 'zustand'
-import { hashOf, motionAttach, motionDrawAll, motionRescan, setRendererHas, useClipMotion } from './fx/clipMotion'
+import { handFramesToRenderer, hashOf, motionAttach, motionDrawAll, motionRescan, setRendererHas, useClipMotion } from './fx/clipMotion'
 import { clipFileUrl } from './fx/clipSource'
 import { loadImage } from './fx/chain'
 import { cardFaceSize, createMediaCard } from './cardGrid'
@@ -320,6 +320,14 @@ export async function startRender(nodeId: string, clips: DockedClip[], styles: P
   mode: 'draw' | 'bake', film = false): Promise<{ id: string; left: string[] } | { error: string }> {
   const d = window.vidbarsDesktop
   if (!d?.lookRenderStart) return { error: 'Close VidBars and open it again once, so it can start the renderer.' }
+  const once = `${nodeId}|${mode}`
+  if (startingRender.has(once)) return { error: 'Already starting' }
+  startingRender.add(once)
+  try { return await beginRender(d, nodeId, clips, styles, keys, mode, film) } finally { startingRender.delete(once) }
+}
+const startingRender = new Set<string>()
+async function beginRender(d: NonNullable<typeof window.vidbarsDesktop>, nodeId: string, clips: DockedClip[], styles: ProjectGroup[], keys: string[] | null,
+  mode: 'draw' | 'bake', film: boolean): Promise<{ id: string; left: string[] } | { error: string }> {
   const shots: LookRenderJob['shots'] = []
   const left: string[] = []
   const all = useFreeNodeStore.getState().nodes[nodeId]?.lookMix?.shots ?? {}
@@ -347,7 +355,9 @@ export async function startRender(nodeId: string, clips: DockedClip[], styles: P
     })
   }
   if (!shots.length) return { error: left.length ? 'None of these shots is a file on this computer' : 'No shots to draw' }
-  const r = await d.lookRenderStart({ nodeId, mode, shots, ...(film ? { film: true, filmName: `${styles[0]?.name ?? 'Film look'} film` } : {}) })
+  // What this window drew itself goes over first, so the renderer starts from it.
+  if (mode === 'draw') for (const s of shots) await handFramesToRenderer(s.engine, s.look)
+  const r = await d.lookRenderStart!({ nodeId, mode, shots, ...(film ? { film: true, filmName: `${styles[0]?.name ?? 'Film look'} film` } : {}) })
   void pollRender()
   return r.id ? { id: r.id, left } : { error: r.error ?? 'The renderer did not start' }
 }

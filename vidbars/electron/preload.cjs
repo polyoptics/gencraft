@@ -107,6 +107,7 @@ contextBridge.exposeInMainWorld('vidbarsDesktop', {
   lookRenderStop: (id) => ipcRenderer.invoke('vb:look-render-stop', id),
   lookRenderState: (nodeId, list) => ipcRenderer.invoke('vb:look-render-state', nodeId, list),
   lookRenderFrames: (engine, look) => ipcRenderer.invoke('vb:look-render-frames', engine, look),
+  lookRenderKeep: (engine, look, frame, dataUrl) => ipcRenderer.invoke('vb:look-render-keep', engine, look, frame, dataUrl),
   lookRenderFirst: (id, key) => ipcRenderer.invoke('vb:look-render-first', id, key),
   lookRenderCollected: (id) => ipcRenderer.invoke('vb:look-render-collected', id),
   lookRenderResume: () => ipcRenderer.invoke('vb:look-render-resume'),
