@@ -2639,7 +2639,7 @@ function mixerOut(m: Mixer): Json {
       const secs = shotSeconds(c)
       return {
         n: i + 1, key: c.key, name: c.label, kind: c.gif ? 'gif' : c.kind, ...(secs != null ? { seconds: Math.round(secs * 100) / 100 } : {}),
-        look: look(c)?.name ?? null, ...(shots[c.key]?.flag ? { flag: shots[c.key].flag } : {}),
+        look: look(c)?.name ?? null, ...(shots[c.key]?.flag ? { flag: shots[c.key].flag, ...(shots[c.key].note ? { flagNote: shots[c.key].note } : {}) } : {}),
         ...(drawnAll[c.key] ? { drawn: `${drawnAll[c.key].drawn}/${drawnAll[c.key].of}`, ...(drawnAll[c.key].drawing ? { drawing: true } : {}), ...(drawnAll[c.key].note ? { drawNote: drawnAll[c.key].note } : {}), ...(drawnAll[c.key].error ? { drawError: drawnAll[c.key].error } : {}) } : {}),
         ...(own.length ? { ownSettings: Object.fromEntries(own.map(([id, t]) => [id, { ...(t.params && Object.keys(t.params).length ? { params: t.params } : {}), ...(t.text !== undefined ? { text: t.text } : {}) }])) } : {}),
       }

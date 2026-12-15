@@ -585,7 +585,62 @@ export function dialRedraws(kind: EffectKind, key: string): boolean {
 }
 
 /** The needs of every step for every source, gathered before drawing. */
-export interface AuxPlan { reqs: Map<string, Req[] | null>; pending: Promise<void>[] }
+export interface AuxPlan { reqs: Map<string, Req[] | null>; pending: Promise<void>[]
+  /** The layers are these, already on the GPU (heldFrames.ts), by request key: nothing is asked for. */
+  held?: Map<string, HeldLayers> }
+/** One drawing's layers for one frame, held on the GPU. */
+export interface HeldLayers { tex: Record<string, Tex>; colors?: LineColors }
+/** Whether a layer is only read as a strength (its red): it can be held in one channel. */
+export const greyLayer = (op: string, name: string): boolean =>
+  op === 'lines' || (op === 'formhatch' && (name === 'a' || name === 'b')) || (op === 'bghatch' && (name === 'a' || name === 'p')) || (op === 'look' && /^a\d/.test(name))
+
+/** The size a clip's drawings are asked for at (as prepareAux and warmAux set it). */
+export const clipDrawSide = (natural: number, side: number): number => Math.max(LINE_SIDE, Math.min(side, natural, 4096))
+/** What a strip needs drawn, for compositing from held layers: per step as auxFor reads it, and each drawing once,
+ *  with the slot (card and kind) it fills. The keys do not name a clip or a frame: whoever holds them does. */
+export function heldRequests(steps: AuxStep[], side: number): { reqs: Map<string, Req[] | null>; list: { key: string; slot: string; job: Req['job'] }[] } {
+  const was = drawSide
+  drawSide = side
+  try {
+    const reqs = new Map<string, Req[] | null>(), list = new Map<string, { key: string; slot: string; job: Req['job'] }>()
+    for (let i = 0; i < steps.length; i++) {
+      if (!isAuxKind(steps[i].effect) && !steps[i].inputs?.length) continue
+      const rs = requests(steps, i, HELD_URL)
+      reqs.set(planKey(i, HELD_URL), rs)
+      // (A Segment card that cuts nothing out passes the picture on: its mask is not looked at.)
+      if (steps[i].effect === 'segment' && !(steps[i].params?.cut ?? 0)) continue
+      for (const r of rs ?? []) if (!r.quiet && !list.has(r.key)) list.set(r.key, { key: r.key, slot: `${steps[i].id}|${r.what}`, job: r.job })
+    }
+    return { reqs, list: [...list.values()] }
+  } finally { drawSide = was }
+}
+export const HELD_URL = 'held'
+
+/** The files a drawing of a clip's chunk is kept in, per frame, or null when it is not drawn (yet). Never draws. */
+export async function keptFiles(job: Req['job'], c: { id: string; start: number; count: number }): Promise<{ files: Record<string, string>[]; colors?: LineColors } | null> {
+  const run = window.vidbarsDesktop?.sketchRun
+  if (!run) return null
+  const res = await run({ ...job, frames: [], clip: c, peekOnly: true } as Parameters<typeof run>[0]).catch(() => null) as (Awaited<ReturnType<typeof run>> & { miss?: boolean }) | null
+  if (!res || res.miss || res.error) return null
+  const files: Record<string, string>[] = []
+  for (let j = 0; j < c.count; j++) {
+    files.push(job.op === 'depth' ? { depth: res.frames?.[j] as string }
+      : job.op === 'segment' ? { mask: res.objects?.figure?.[j] as string }
+      : (res.frames?.[j] ?? {}) as Record<string, string>)
+  }
+  return { files, colors: res.colors as unknown as LineColors }
+}
+
+/** One frame's drawing made by itself, as a single picture: seconds, where the chunk it belongs to takes minutes.
+ *  A look ahead at a moved dial (the chunk's own drawing, made as a sequence, takes its place). */
+export async function drawOne(job: Req['job'], picture: string): Promise<{ urls: Record<string, string>; colors?: LineColors } | null> {
+  const run = window.vidbarsDesktop?.sketchRun
+  if (!run) return null
+  const res = await run({ ...job, frames: [picture] }).catch(() => null)
+  if (!res || res.error) return null
+  const urls = job.op === 'depth' ? { depth: res.frames?.[0] as string } : job.op === 'segment' ? { mask: res.objects?.figure?.[0] as string } : (res.frames?.[0] ?? {}) as Record<string, string>
+  return { urls, colors: res.colors as unknown as LineColors }
+}
 const planKey = (stepIndex: number, url: string) => `${stepIndex} ${url}`
 
 /** Ask for what the strip's steps need. A bake (`wait`) waits for all of
@@ -648,8 +703,13 @@ export function auxFor(e: FxEngine, plan: AuxPlan, steps: AuxStep[], i: number, 
   const aux: Aux = {}
   let pending = false
   for (const r of rs) {
-    let k = kept.get(r.key)
-    if (k) {
+    const held = plan.held?.get(r.key)
+    // Composited from held layers: what is not among them is left out, and nothing is asked for.
+    if (plan.held && r.quiet) continue
+    if (plan.held && !held) { releaseAux(e, aux); return null }
+    let k: Kept | undefined = held ? { imgs: {}, colors: held.colors } : kept.get(r.key)
+    if (held) { /* nothing to keep in order */ }
+    else if (k) {
       // Used: it is not the one to go when the kept results are full.
       kept.delete(r.key)
       kept.set(r.key, k)
@@ -663,9 +723,10 @@ export function auxFor(e: FxEngine, plan: AuxPlan, steps: AuxStep[], i: number, 
       k = old
       pending = true
     }
+    if (!k) return null
     if ('error' in k) { say(s.id, `${r.what[0].toUpperCase()}${r.what.slice(1)}: ${k.error}`, 'error'); releaseAux(e, aux); return null }
     const imgs = k.imgs
-    const tex = (n: string) => (imgs[n] ? fit(e, imgs[n]!, cur) : black(e, cur))
+    const tex = (n: string) => (held ? held.tex[n] ?? black(e, cur) : imgs[n] ? fit(e, imgs[n]!, cur) : black(e, cur))
     if (r.row !== undefined) { (aux.rowMasks ??= [])[r.row] = tex('mask'); continue }
     if (r.segId && k.scales) setSubjects(r.segId, k.scales)
     if (r.quiet) continue
@@ -696,7 +757,7 @@ export function auxFor(e: FxEngine, plan: AuxPlan, steps: AuxStep[], i: number, 
       colors: k.colors!, mix: lineSetup(steps, i).mix,
     }
   }
-  if (!pending && s.effect !== 'linemix' && s.effect !== 'shademix' && s.effect !== 'combine') say(s.id, '')
+  if (!plan.held && !pending && s.effect !== 'linemix' && s.effect !== 'shademix' && s.effect !== 'combine') say(s.id, '')
   return aux
 }
 

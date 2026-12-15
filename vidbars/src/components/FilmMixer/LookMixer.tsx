@@ -16,7 +16,8 @@ import { cardFaceSize, createMediaCard } from '../../utils/cardGrid'
 import { markNew } from '../../utils/newCards'
 import { styleEffects, styleOf, tweakedItems } from '../../utils/styleCard'
 import { deckGifShots, makeDeckMovie } from '../../utils/makeGif'
-import { type MixView, writeMix, clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak,
+import { LookSetups } from './LookSetups'
+import { type MixView, copyShotTo, keepForShots, sameChange, shotChanged, shotUndecided, writeMix, clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak,
   canRender, renderFirst, renderOpen, startRender, stopRender, useLookRender } from '../../utils/lookMix'
 
 /** The LOOK MIXER (Brian 2026-11-13: "a general mix-all tool, centered
@@ -143,6 +144,10 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   nodeId: string; clips: DockedClip[]; styles: ProjectGroup[]; fit: number; width: number
 }) {
   const shots: Shots = useFreeNodeStore(s => s.nodes[nodeId]?.lookMix?.shots) ?? EMPTY
+  // Where the artist was (shot, frame, how it is looked at): kept with the tool on this computer.
+  const viewStore = `vidbars.lookMix.view.${nodeId}`
+  const was = useRef<{ shot?: string; at?: number; lookB?: string; wipe?: number; zoom?: number; loop?: boolean; nb?: number }>(null as never)
+  if (!was.current) { try { was.current = JSON.parse(localStorage.getItem(viewStore) ?? '{}') ?? {} } catch { was.current = {} } }
   const [index, setIndex] = useState(0)
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [playing, setPlaying] = useState(false)
@@ -154,22 +159,22 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     try { return JSON.parse(localStorage.getItem(rangeStore) ?? '{}') } catch { return {} }
   })
   useEffect(() => { try { localStorage.setItem(rangeStore, JSON.stringify(ranges)) } catch { /* not kept */ } }, [ranges, rangeStore])
-  const [loop, setLoop] = useState(true)
+  const [loop, setLoop] = useState(was.current.loop ?? true)
   /** Neighbours: seconds of the shot before and after (0 off, Infinity whole shots). */
-  const [nb, setNb] = useState(0)
+  const [nb, setNb] = useState((was.current.nb ?? 0) >= 1e9 ? Infinity : was.current.nb ?? 0)
   const [selPlay, setSelPlay] = useState(false)
   // ── Looking closer (the film look mixer's own): look B to compare with,
   // a wipe against the source, the mask the look draws its figure from,
   // zoom. ──
   const [showB, setShowB] = useState(false)
   /** Look B: a Style card's id, or '' for this shot before its own changes. */
-  const [lookB, setLookB] = useState('')
+  const [lookB, setLookB] = useState(was.current.lookB ?? '')
   const [maskOn, setMaskOn] = useState(false)
   const [maskFound, setMaskFound] = useState(false)
   const [wipeOn, setWipeOn] = useState(false)
-  const [wipe, setWipe] = useState(0.5)
+  const [wipe, setWipe] = useState(was.current.wipe ?? 0.5)
   /** 0: fit; 1, 2: one or two screen pixels per picture pixel. */
-  const [zoom, setZoom] = useState(0)
+  const [zoom, setZoom] = useState(was.current.zoom ?? 0)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [sharp, setSharp] = useState<{ of: string; canvas: HTMLCanvasElement } | null>(null)
   /** The run being played, when it is more than the shot itself. */
@@ -198,6 +203,16 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     : renderOpen(rv?.draw) ? `Drawing on its own, VidBars can be closed · ${jobLine(rv!.draw)}`
     : rv?.bake && rv.bake.finished && Date.now() - rv.bake.finished < 10 * 60_000 ? `Bake ${rv.bake.state === 'done' ? 'done' : rv.bake.state} · ${jobLine(rv.bake)}`
     : rv?.draw && rv.draw.state === 'failed' ? jobLine(rv.draw) : ''
+  // The shot and frame it was left on, as soon as that shot is docked.
+  const back = useRef(false)
+  if (!back.current && clips.length) {
+    back.current = true
+    const k = clips.findIndex(c => c.key === was.current.shot)
+    if (k >= 0) {
+      if (was.current.at && !useClipMotion.getState().byKey[keyOf(nodeId, clips[k])]) setStillAt(keyOf(nodeId, clips[k]), was.current.at)
+      if (k !== index) setIndex(k)
+    }
+  }
   const i = Math.min(index, Math.max(0, clips.length - 1))
   const clip = clips[i]
   const selected = sel.size ? sel : new Set(clip ? [clip.key] : [])
@@ -316,7 +331,10 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     if (nb > 0 && main.length) {
       const p = main[0] - 1, n = main[main.length - 1] + 1
       const frames = (k: number) => (isFinite(nb) ? Math.round(nb * (viewOf(k)?.fps ?? 24)) : Infinity)
-      if (p >= 0) { const v = viewOf(p), L = v ? v.end - v.first : null; segs.unshift({ k: p, a: L != null && frames(p) < L ? L - frames(p) : 0, b: Infinity }) }
+      if (p >= 0) { const v = viewOf(p)
+        // (Not opened yet: its length by its in and out points, or its whole length would play.)
+        const L = v ? v.end - v.first : moves(clips[p]) && Number.isFinite(clips[p].out) ? Math.round(lenOf(clips[p]) * (m?.fps ?? 24)) : null
+        segs.unshift({ k: p, a: L != null && frames(p) < L ? L - frames(p) : 0, b: Infinity }) }
       if (n < clips.length) segs.push({ k: n, a: 0, b: frames(n) })
     }
     return segs.length > 1 ? { segs, pos: Math.max(0, segs.findIndex(x => x.k === i)), home: i } : null
@@ -365,7 +383,8 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     arrive.current = false
     if (playing || useClipMotion.getState().byKey[curKey]?.playing) motionPlay(curKey, playing)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [curKey, playing, ranges])
+    // (`!!m`: a shot that opens only now is given its part then.)
+  }, [curKey, playing, ranges, !!m])
   const lastFrame = useRef<number | null>(null)
   useEffect(() => {
     if (!m || !playing || !clip || !moves(clip)) { lastFrame.current = m?.frame ?? null; return }
@@ -380,18 +399,41 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   // through the same) ──
   const checkpoint = () => useUndoCoordinator.getState().checkpoint()
   const giveLook = (styleId: string) => giveLookTo(nodeId, selected, styleId)
-  const setTweak = (effectId: string, change: { key: string; v: number } | { text: string } | null) =>
+  const setTweak = (effectId: string, change: { key: string; v: number } | { text: string } | null) => {
+    // A change is to this shot's own look: that is what is on show from here.
+    setShowB(false)
     setShotTweak(nodeId, selected, effectId, change === null ? null : 'text' in change ? { text: change.text } : { params: { [change.key]: change.v } })
+  }
   const resetParam = (effectId: string, key: string) => resetShotParam(nodeId, selected, effectId, key)
-  const clearShot = () => clearShots(nodeId, selected)
-  const saveToStyle = () => { if (clip) saveShotToStyle(nodeId, clip.key, styles) }
+  // A changed look, and what should happen to the change (the film look mixer's four choices). Shots with the
+  // very same change are one decision.
+  const changedNow = !!clip && shotChanged(shots, styles, clip.key), undecided = !!clip && shotUndecided(shots, styles, clip.key)
+  const same = clip && undecided ? sameChange(shots, styles, clip.key, clips.map(c => c.key)) : clip ? [clip.key] : []
+  const waiting = clips.filter(c => shotUndecided(shots, styles, c.key))
+  const [naming, setNaming] = useState<string | null>(null)
+  const [said, setSaid] = useState<{ of: string; text: string } | null>(null)
+  const [hint, setHint] = useState('')
+  const tell = (text: string) => { if (clip) setSaid({ of: clip.key, text }) }
+  /** Play selection: on, the selected shots play in a row from the first of them. */
+  const playSelection = () => {
+    if (selPlay) { setSelPlay(false); return }
+    const first = clips.findIndex(c => sel.has(c.key))
+    if (sel.size < 2 || first < 0) { tell('Select two or more shots first: Ctrl-click a shot to add it, Shift-click for a run. Then Play selection (P)'); return }
+    setSelPlay(true)
+    if (first !== i) goTo(first, true)
+    setPlaying(true)
+  }
+  const saveToStyle = () => { if (clip) { const n = clips.filter(c => styleFor(c)?.id === current?.id).length; saveShotToStyle(nodeId, clip.key, styles, same); tell(`${current?.name} is updated, for the ${n} shot${n === 1 ? '' : 's'} that wear it. Undo puts it back`) } }
   /** The picture shown now, small, as a new look's face. */
   const faceNow = () => (canvas && canvas.width > 0 ? downsized(canvas, 1024) : null)
-  const saveAsNew = () => {
+  const saveAsNew = (name: string) => {
     if (!clip || !current) return
-    // Named after the look it came from ("Film look 2"); the card is renamed like any card.
-    void saveShotAsNewLook(nodeId, clip.key, styles, { face: faceNow(), wearers: selected, docked: clips.map(c => c.key) })
+    const key = clip.key
+    setNaming(null)
+    void saveShotAsNewLook(nodeId, key, styles, { name, face: faceNow(), wearers: undecided ? new Set([...same, ...selected]) : selected, docked: clips.map(c => c.key) })
+      .then(r => setSaid({ of: key, text: 'error' in r ? r.error : `Saved as ${name.trim() || 'a new look'}` }))
   }
+  const others = clips.filter(c => selected.has(c.key) && c.key !== clip?.key)
 
   // ── Selecting shots ──
   const pick = (k: number, e: React.MouseEvent) => {
@@ -597,7 +639,19 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     if (!keys.length) return
     checkpoint()
     writeMix(nodeId, all => {
-      for (const k of keys) { const r = { ...(all[k] ?? {}) }; if (flag) r.flag = flag; else delete r.flag; all[k] = r }
+      for (const k of keys) { const r = { ...(all[k] ?? {}) }; if (flag) r.flag = flag; else { delete r.flag; delete r.note } all[k] = r }
+      return all
+    })
+  }
+  const setNote = (text: string) => {
+    if (!clip) return
+    const t = text.trim(), now = shots[clip.key]
+    if (t === (now?.note ?? '')) return
+    checkpoint()
+    writeMix(nodeId, all => {
+      const r = { ...(all[clip.key] ?? {}) }
+      if (t) { r.note = t; r.flag = r.flag ?? 'blue' } else delete r.note
+      all[clip.key] = r
       return all
     })
   }
@@ -607,6 +661,14 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   }
   const anyFlag = clips.some(c => !!flagOf(c))
   const bHeld = useRef<number | null>(null)
+  // Kept for the next time the mixer opens.
+  const viewNow = JSON.stringify({ shot: clip?.key, at: len > 1 ? at / (len - 1) : moving ? 0 : stillAt, lookB, wipe, zoom, loop, nb: isFinite(nb) ? nb : 1e9 })
+  useEffect(() => {
+    if (!clip) return
+    const t = window.setTimeout(() => { try { localStorage.setItem(viewStore, viewNow) } catch { /* not kept */ } }, 400)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewNow])
   const inAt = range?.a ?? 0, outAt = Math.min(len - 1, range?.b ?? len - 1)
   /** Go to a frame: the shot's own when it is drawn, else that one frame through the look. */
   const frameTo = (f: number) => {
@@ -699,7 +761,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
         case 'o': setRange({ b: e.shiftKey ? null : at }); return true
         case 'l': setLoop(v => !v); return true
         case 'n': setNb(v => (v ? 0 : 2)); return true
-        case 'p': setSelPlay(v => !v); return true
+        case 'p': playSelection(); return true
         case 'b': if (!e.repeat) { bHeld.current = performance.now(); setShowB(v => !v) } return true
         case 'w': setWipeOn(v => !v); return true
         case 'm': setMaskOn(v => !v); return true
@@ -722,6 +784,16 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     window.addEventListener('keyup', up_, true)
     return () => { window.removeEventListener('keydown', on, true); window.removeEventListener('keyup', up_, true) }
   }, [])
+  /** A look dragged onto a shot: that shot wears it, or every selected one when it is one of them. */
+  const dropLook = (c: DockedClip) => ({
+    onDragOver: (e: React.DragEvent) => { if (e.dataTransfer.types.includes(LOOK_DRAG)) { e.preventDefault(); e.stopPropagation() } },
+    onDrop: (e: React.DragEvent) => {
+      const id = e.dataTransfer.getData(LOOK_DRAG)
+      if (!id) return
+      e.preventDefault(); e.stopPropagation()
+      giveLookTo(nodeId, selected.has(c.key) ? selected : [c.key], id)
+    },
+  })
   const total = clips.reduce((a, c) => a + lenOf(c), 0) || 1
 
   return (
@@ -736,6 +808,12 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
         <header style={{ gridColumn: '1 / 3', display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', height: 43, boxSizing: 'border-box', borderBottom: `1px solid ${C.line}`, background: C.panel }}>
           <b style={{ fontSize: 14 }}>Look mixer</b>
           <span style={{ color: C.dim }}>{clips.length} shot{clips.length === 1 ? '' : 's'} · {styles.length} look{styles.length === 1 ? '' : 's'}</span>
+          <LookSetups nodeId={nodeId} clips={clips} styles={styles} colourOf={colourOf} total={total} lenOf={lenOf} btn={btn} C={C} />
+          {waiting.length > 0 && (
+            <button data-look-mixer-undecided={waiting.length} style={{ ...btn, borderRadius: 13, border: `1px solid ${C.warn}`, color: C.warn, whiteSpace: 'nowrap' }}
+              title={`Changed, and not decided yet what should happen to the change: ${waiting.map(c => c.label).join(', ')}. They bake as they show. Click to go to the next one`}
+              onClick={() => { for (let n = 1; n <= clips.length; n++) { const k = (i + n) % clips.length; if (shotUndecided(shots, styles, clips[k].key)) { goTo(k); return } } }}>{waiting.length} edited, not decided</button>
+          )}
           <span data-look-mixer-status style={{ marginLeft: 12, color: C.warn, fontSize: 12, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{bake?.text ?? renderLine}</span>
           {(bake && !/made/.test(bake.text)) || renderOpen(rv?.bake)
             ? <button data-look-mixer-stop style={btn} onClick={() => { if (renderOpen(rv?.bake)) void stopRender(nodeId, 'bake'); bakeStop.current = true; setBake(b => (b ? { ...b, stop: true } : b)) }}>Stop</button>
@@ -758,7 +836,8 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
             )}
             {styles.map(g => (
               <button key={g.id} data-look-mixer-look={g.name}
-                title={`Give this look to the ${selected.size === 1 ? 'selected shot' : `${selected.size} selected shots`}`}
+                title={`Give this look to the ${selected.size === 1 ? 'selected shot' : `${selected.size} selected shots`}, or drag it onto any shot`}
+                draggable onDragStart={e => { e.stopPropagation(); e.dataTransfer.setData(LOOK_DRAG, g.id); e.dataTransfer.effectAllowed = 'copy' }}
                 onClick={() => giveLook(g.id)}
                 style={{ ...btn, fontWeight: 600, border: `1px solid ${current?.id === g.id ? '#fff' : C.line}` }}>
                 <i style={{ width: 10, height: 10, borderRadius: 2, background: colourOf(g), display: 'inline-block' }} />
@@ -768,9 +847,9 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
           </div>
           <div style={{ display: 'flex', height: 16, borderRadius: 3, overflow: 'hidden', background: C.panel2, marginBottom: 6 }}>
             {clips.map((c, k) => (
-              <div key={c.key} onClick={e => pick(k, e)} title={c.label} style={{
+              <div key={c.key} onClick={e => pick(k, e)} title={c.label} {...dropLook(c)} style={{
                 width: `${(lenOf(c) / total) * 100}%`, cursor: 'pointer', boxSizing: 'border-box',
-                background: colourOf(styleFor(c)), borderRight: `1px solid ${C.bg}`,
+                background: colourOf(styleFor(c)), borderRight: `1px solid ${C.bg}`, ...(shotUndecided(shots, styles, c.key) ? { boxShadow: `inset 0 -4px 0 ${C.warn}` } : {}),
                 outline: k === i ? '2px solid #fff' : selected.has(c.key) ? `2px solid ${C.sel}` : 'none', outlineOffset: -2,
               }} />
             ))}
@@ -783,7 +862,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
           <div style={{ display: 'flex', gap: 4, overflowX: 'auto', paddingBottom: 4 }}>
             {clips.map((c, k) => (
               <Tile key={c.key} clip={c} on={k === i} picked={selected.has(c.key)} colour={colourOf(styleFor(c))}
-                changed={!!Object.keys(shots[c.key]?.tweaks ?? {}).length} flag={flagOf(c)} ready={drawnOf(c)} fill={fillOf(c)} onClick={e => pick(k, e)} />
+                drop={dropLook(c)} changed={shotUndecided(shots, styles, c.key) ? 'open' : shotChanged(shots, styles, c.key) ? 'own' : ''} flag={flagOf(c)} note={shots[c.key]?.note} ready={drawnOf(c)} fill={fillOf(c)} onClick={e => pick(k, e)} />
             ))}
           </div>
         </div>
@@ -905,7 +984,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
               <select data-look-mixer-neighbours value={String(nb)} onChange={e => setNb(Number(e.target.value))} style={{ background: C.panel2, color: C.text, border: `1px solid ${C.line}`, borderRadius: 3, fontSize: 12 }}>
                 <option value="0">off</option><option value="1">1 s</option><option value="2">2 s</option><option value="Infinity">whole shots</option>
               </select></label>
-            <button data-look-mixer-play-selection style={{ ...lit(selPlay), marginLeft: 8 }} onClick={() => setSelPlay(v => !v)}
+            <button data-look-mixer-play-selection style={{ ...lit(selPlay), marginLeft: 8 }} onClick={playSelection}
               title="Play every selected shot in a row, each with its own look, looping (P). Select shots with Ctrl-click (add or take away) or Shift-click (a run)">Play selection{sel.size > 1 ? ` (${sel.size})` : ''}</button>
           </div>
           <div data-look-mixer-looking style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 10px 6px', background: C.panel, fontSize: 12, flexWrap: 'wrap' }}>
@@ -929,6 +1008,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
                 style={{ ...btn, width: 24, padding: 0, justifyContent: 'center', borderColor: clip && flagOf(clip) === f ? FLAG_COLOUR[f] : C.line }}>
                 <span style={{ width: 10, height: 10, borderRadius: 2, background: FLAG_COLOUR[f] }} /></button>
             ))}
+            <FlagNote key={clip?.key} value={(clip && shots[clip.key]?.note) ?? ''} flagged={!!(clip && flagOf(clip))} onCommit={setNote} />
             <button style={{ ...btn, padding: '0 7px' }} disabled={!anyFlag} onClick={() => toFlag(-1)} title="The flagged shot before">‹</button>
             <button style={{ ...btn, padding: '0 7px' }} disabled={!anyFlag} onClick={() => toFlag(1)} title="The next flagged shot">›</button>
           </div>
@@ -939,16 +1019,55 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
           <div style={{ color: C.dim, fontSize: 11, letterSpacing: '.08em' }}>
             {selected.size > 1 ? <>CHANGES GO TO <b style={{ color: C.sel, letterSpacing: 0 }}>{selected.size} SHOTS</b></> : <>SHOT <b style={{ color: C.text, letterSpacing: 0 }}>{clip?.label}</b></>}
           </div>
-          <div style={{ margin: '8px 0 6px', padding: 8, border: `1px solid ${C.line}`, borderRadius: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div data-look-mixer-state={undecided ? 'edited' : changedNow ? 'own' : 'look'} style={{ margin: '8px 0 6px', padding: 8, border: `1px solid ${undecided ? C.warn : C.line}`, borderRadius: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
             <i style={{ width: 10, height: 10, borderRadius: 2, background: colourOf(current), display: 'inline-block' }} />
             <b>{current?.name ?? 'no look'}</b>
+            {changedNow && <span style={{ color: undecided ? C.warn : C.sel }}>· {undecided ? 'edited' : 'own settings'}</span>}
           </div>
-          <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
-            <button style={btn} disabled={!look} title="Make this shot's settings the look's own, for every shot that wears it" onClick={saveToStyle}>Save to the Style card</button>
-            <button data-look-mixer-save-new style={btn} disabled={!look} title="Keep this shot's settings as a new look: a Style card of its own, docked beside this one. The look it came from stays as it is" onClick={saveAsNew}>Save as a new look</button>
-            <button style={btn} title="Back to the look as it is on its Style card" onClick={clearShot}>Clear changes</button>
-            <button style={btn} title="Select every shot, so changes go to all of them" onClick={() => setSel(new Set(clips.map(c => c.key)))}>All shots</button>
-          </div>
+          {(() => {
+            const many = same.length > 1, who = many ? `these ${same.length} shots` : 'this shot', rest = clips.filter(c => styleFor(c)?.id === current?.id && !same.includes(c.key))
+            const own = rest.filter(c => shotChanged(shots, styles, c.key)).length, name = current?.name ?? 'the look'
+            const choices: { id: string; text: string; off: boolean; why: string; go: () => void }[] = [
+              { id: 'update', text: `Update ${name}`, off: !changedNow, go: saveToStyle,
+                why: changedNow ? `Puts the change into ${name} itself: ${rest.length ? `${rest.length} other shot${rest.length === 1 ? '' : 's'} wearing it change too${own ? `, ${own} of them under their own settings` : ''}` : 'no other shot wears it here'}` : `Nothing to put into ${name} yet: move a slider first` },
+              { id: 'new', text: many ? `Save as a new look… (${same.length})` : 'Save as a new look…', off: !look, why: `A Style card of its own, docked beside ${name}, and ${who} wear${many ? '' : 's'} it. ${name} stays as it is`,
+                go: () => { const taken = new Set(styles.map(g => g.name)); let n = 2; while (taken.has(`${name} ${n}`)) n++; setNaming(`${name} ${n}`) } },
+              { id: 'keep', text: many ? `Keep for these ${same.length} only` : 'Keep for this shot only', off: !undecided, go: () => { keepForShots(nodeId, same); tell(`Kept for ${who} only`) },
+                why: undecided ? `Only ${who} keep${many ? '' : 's'} these settings. ${name} and every other shot stay as they are` : changedNow ? 'It keeps its own settings already' : 'No change to keep: move a slider first' },
+              { id: 'discard', text: changedNow && !undecided ? `Back to ${name}` : many ? `Discard changes (${same.length})` : 'Discard changes', off: !changedNow, go: () => { clearShots(nodeId, same); tell(`Back to ${name}`) },
+                why: changedNow ? `Back to ${name} as it is saved. Undo brings the change back` : 'No changes to discard' },
+            ]
+            const line = hint || (said && said.of === clip?.key && !undecided ? said.text : undecided ? `Changed from ${name}. Choose what happens to the change` : changedNow ? `Its own settings, based on ${name}` : 'Move a slider to change this shot, then choose what happens to the change')
+            return (
+              <div data-look-mixer-choices style={{ marginBottom: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  {choices.map(x => (
+                    <div key={x.id} onPointerEnter={() => setHint(x.why)} onPointerLeave={() => setHint('')}>
+                      <button data-look-mixer-choice={x.id} disabled={x.off} onClick={() => { setHint(''); x.go() }}
+                        style={{ ...btn, width: '100%', justifyContent: 'center', padding: '0 6px', fontSize: 12, opacity: x.off ? 0.4 : 1, cursor: x.off ? 'default' : 'pointer' }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.text}</span></button>
+                    </div>
+                  ))}
+                </div>
+                {naming !== null && (
+                  <form data-look-mixer-new-name onSubmit={e => { e.preventDefault(); saveAsNew(naming) }} style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    <input autoFocus value={naming} onFocus={e => e.target.select()} onChange={e => setNaming(e.target.value)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') setNaming(null) }}
+                      style={{ flex: 1, minWidth: 0, height: 24, background: C.bg, color: C.text, border: `1px solid ${C.line}`, borderRadius: 4, padding: '0 6px', fontFamily: 'inherit', fontSize: 13 }} />
+                    <button type="submit" style={btn}>Save</button>
+                    <button type="button" style={btn} onClick={() => setNaming(null)}>×</button>
+                  </form>
+                )}
+                <div data-look-mixer-line style={{ color: undecided && !hint ? C.warn : C.dim, fontSize: 12, lineHeight: '16px', height: 48, overflow: 'hidden', marginTop: 6 }}>{line}</div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button style={{ ...btn, fontSize: 12 }} title="Select every shot, so changes go to all of them" onClick={() => setSel(new Set(clips.map(c => c.key)))}>All shots</button>
+                  {others.length > 0 && clip && (
+                    <button data-look-mixer-copy style={{ ...btn, fontSize: 12 }} title={`The ${others.length} other selected shots get exactly this shot's look and settings`}
+                      onClick={() => { copyShotTo(nodeId, clip.key, others.map(c => c.key), styles); tell(`Copied to ${others.length} other shot${others.length === 1 ? '' : 's'}`) }}>{changedNow ? 'Copy this change' : 'Give this look'} to the {others.length} other{others.length === 1 ? '' : 's'}</button>
+                  )}
+                </div>
+              </div>
+            )
+          })()}
           {!look && <div style={{ color: C.dim }}>No look on this shot yet.</div>}
           {rows.map(r => {
             const def = EFFECTS[knownKind(r.effect)]
@@ -960,7 +1079,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
                   <SegmentWords value={r.text ?? ''} onCommit={text => { checkpoint(); setTweak(r.id, { text }) }} />
                 )}
                 {def.params.map(p => (
-                  <Slider key={p.key} p={p} redraws={dialRedraws(def.kind, p.key)} v={vals[p.key]} changed={tweaked(r.id, p.key)}
+                  <Slider key={p.key} p={p} redraws={dialRedraws(def.kind, p.key)} v={vals[p.key]} changed={tweaked(r.id, p.key)} idle={r.off ? '' : idleWhy(def.kind, p.key, rows)}
                     onStart={checkpoint}
                     onChange={v => setTweak(r.id, { key: p.key, v })}
                     onReset={() => resetParam(r.id, p.key)} />
@@ -975,6 +1094,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
 }
 
 const EMPTY: Shots = {}
+const LOOK_DRAG = 'text/x-vidbars-look'
 
 /** The film mixer's look colours (its mixer.html), for looks that have none of their own. */
 const LOOK_COLOURS = ['#5fb3e8', '#e0a040', '#d95f5f', '#7fc98b', '#b58ae6', '#e07ab8', '#4fc4b8', '#c9c14a']
@@ -990,18 +1110,58 @@ function downsized(src: HTMLCanvasElement, side: number): string | null {
   return c.toDataURL('image/jpeg', 0.92)
 }
 
-const Slider: React.FC<{ p: ParamDef; redraws: boolean; v: number; changed: boolean; onStart: () => void; onChange: (v: number) => void; onReset: () => void }> = ({ p, redraws, v, changed, onStart, onChange, onReset }) => (
-  <div data-look-mixer-param={p.label} style={{ display: 'grid', gridTemplateColumns: '1fr 64px 16px', gap: '2px 6px', alignItems: 'center', padding: '2px 0' }}>
-    <span style={{ gridColumn: '1 / 4', color: changed ? C.sel : C.text }}>{p.label}{redraws && <span data-look-mixer-redraws title="This one needs new drawings, which takes a while. The last picture stays up until they are ready. Sliders without this mark change the picture from what is already drawn" style={{ color: C.dim, fontSize: 11, marginLeft: 6 }}>redraws</span>}</span>
-    <input type="range" min={p.min} max={p.max} step={p.step} value={v}
-      onPointerDown={onStart}
-      onChange={e => onChange(Number(e.target.value))} style={{ accentColor: C.accent, width: '100%' }} />
-    <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, textAlign: 'right', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-      {p.names ? p.names[Math.round((v - p.min) / p.step)] ?? v : v.toFixed(p.step >= 1 ? 0 : 2)}
-    </span>
-    <span title="Back to the look's own value" onClick={onReset} style={{ cursor: 'pointer', color: changed ? C.text : C.line }}>↺</span>
-  </div>
-)
+/** Why a mix slider has nothing to mix in this look, or ''. */
+const idleWhy = (kind: string, key: string, rows: { effect: string; off?: boolean }[]): string => {
+  if (kind === 'depth') return 'only guides the hatch'
+  const need = kind === 'linemix' ? 'filmline' : kind !== 'shademix' ? '' : key.startsWith('hatch') ? 'formhatch' : key.startsWith('bg') ? 'bghatch' : key === 'stipple' ? 'stipple' : key === 'halftone' ? 'halftoneshade' : ''
+  return need && !rows.some(r => r.effect === need && !r.off) ? `no ${EFFECTS[knownKind(need as never)].label} in this look` : ''
+}
+
+const Slider: React.FC<{ p: ParamDef; redraws: boolean; v: number; changed: boolean; idle: string; onStart: () => void; onChange: (v: number) => void; onReset: () => void }> = ({ p, redraws, v, changed, idle, onStart, onChange, onReset }) => {
+  const [typed, setTyped] = useState<string | null>(null)
+  const shown = v.toFixed(p.step >= 1 ? 0 : 2)
+  const commit = () => {
+    const n = typed === null || !typed.trim() ? NaN : Number(typed)
+    setTyped(null)
+    if (!isFinite(n)) return
+    const to = Math.max(p.min, Math.min(p.max, n))
+    if (to !== v) { onStart(); onChange(to) }
+  }
+  return (
+    <div data-look-mixer-param={p.label} style={{ display: 'grid', gridTemplateColumns: '1fr 64px 16px', gap: '2px 6px', alignItems: 'center', padding: '2px 0', opacity: idle ? 0.5 : 1 }}>
+      <span onDoubleClick={onReset} title="Double-click: back to the look's own value" style={{ gridColumn: '1 / 4', color: changed ? C.sel : C.text, userSelect: 'none' }}>{p.label}{redraws && <span data-look-mixer-redraws title="This one needs new drawings: the frame on show in seconds, then the rest of the shot. The last picture stays up until they are ready. Sliders without this mark change the picture at once" style={{ color: C.dim, fontSize: 11, marginLeft: 6 }}>redraws</span>}
+        {idle && <span style={{ color: C.warn, fontSize: 11, marginLeft: 6 }}>{idle}</span>}</span>
+      {/* Let go, the keys are the player's again: arrows step frames, Ctrl+Z undoes. */}
+      <input type="range" min={p.min} max={p.max} step={p.step} value={v}
+        onPointerDown={onStart}
+        onPointerUp={e => { const el = e.currentTarget; window.setTimeout(() => el.blur(), 0) }}
+        onChange={e => onChange(Number(e.target.value))} style={{ accentColor: C.accent, width: '100%' }} />
+      {p.names ? (
+        <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, textAlign: 'right', overflow: 'hidden', whiteSpace: 'nowrap' }}>{p.names[Math.round((v - p.min) / p.step)] ?? v}</span>
+      ) : (
+        <input data-look-mixer-value type="text" inputMode="decimal" value={typed ?? shown} title={`Type a value, ${p.min} to ${p.max}`}
+          onFocus={e => { setTyped(shown); e.target.select() }}
+          // (The click that came in selects it all; a click after that sets the cursor.)
+          onMouseDown={e => { const el = e.currentTarget; if (document.activeElement !== el) { e.preventDefault(); el.focus() } }}
+          onChange={e => setTyped(e.target.value)} onBlur={commit}
+          onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setTyped(''); const el = e.currentTarget; window.setTimeout(() => el.blur(), 0) } }}
+          style={{ width: '100%', boxSizing: 'border-box', background: 'transparent', border: `1px solid ${typed === null ? 'transparent' : C.line}`, borderRadius: 3, color: C.text, fontFamily: 'ui-monospace, monospace', fontSize: 12, textAlign: 'right', padding: '0 2px' }} />
+      )}
+      <span title="Back to the look's own value" onClick={onReset} style={{ cursor: 'pointer', color: changed ? C.text : C.line }}>↺</span>
+    </div>
+  )
+}
+
+/** What to come back to on a flagged shot. Written on Enter or on leaving the box; Escape leaves it as it was. */
+const FlagNote: React.FC<{ value: string; flagged: boolean; onCommit: (t: string) => void }> = ({ value, flagged, onCommit }) => {
+  const [t, setT] = useState<string | null>(null)
+  return (
+    <input data-look-mixer-flag-note value={t ?? value} placeholder={flagged ? 'a note: what to come back to' : 'a note: flags the shot blue'}
+      onChange={e => setT(e.target.value)} onBlur={() => { if (t !== null) onCommit(t); setT(null) }}
+      onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setT(null); const el = e.currentTarget; window.setTimeout(() => el.blur(), 0) } }}
+      style={{ width: 170, height: 24, boxSizing: 'border-box', background: C.panel2, color: C.text, border: `1px solid ${C.line}`, borderRadius: 3, fontFamily: 'inherit', fontSize: 12, padding: '0 6px' }} />
+  )
+}
 
 /** A Segment card's words for this shot (who is in it). Written on leaving
  *  the box: every change draws the masks again. */
@@ -1016,11 +1176,11 @@ const SegmentWords: React.FC<{ value: string; onCommit: (t: string) => void }> =
   )
 }
 
-const Tile: React.FC<{ clip: DockedClip; on: boolean; picked: boolean; colour: string; changed: boolean; flag?: string; ready: { drawn: number; of: number; error?: string } | null; fill: { fill: number; state: 'idle' | 'queued' | 'drawing' | 'done' | 'error' }; onClick: (e: React.MouseEvent) => void }> = ({ clip, on, picked, colour, changed, flag, ready, fill, onClick }) => {
+const Tile: React.FC<{ clip: DockedClip; on: boolean; picked: boolean; colour: string; changed: '' | 'own' | 'open'; note?: string; drop: object; flag?: string; ready: { drawn: number; of: number; error?: string } | null; fill: { fill: number; state: 'idle' | 'queued' | 'drawing' | 'done' | 'error' }; onClick: (e: React.MouseEvent) => void }> = ({ clip, on, picked, colour, changed, note, drop, flag, ready, fill, onClick }) => {
   const full = !!ready && ready.of > 0 && ready.drawn >= ready.of
   const src = useResolvedMedia(clip.poster ?? (clip.kind === 'image' ? clip.url : null))
   return (
-    <div data-look-mixer-shot={clip.label} onClick={onClick} title={`${clip.label}\nClick: this shot · Shift: a run of shots · Ctrl: add or take away`} style={{
+    <div data-look-mixer-shot={clip.label} onClick={onClick} {...drop} title={`${clip.label}${note ? `\nFlag: ${note}` : ''}\nClick: this shot · Shift: a run of shots · Ctrl: add or take away`} style={{
       width: 120, flexShrink: 0, cursor: 'pointer', borderRadius: 4, overflow: 'hidden', boxSizing: 'border-box',
       border: `2px solid ${on ? '#fff' : picked ? C.sel : 'transparent'}`, background: C.panel2,
     }}>
@@ -1051,7 +1211,7 @@ const Tile: React.FC<{ clip: DockedClip; on: boolean; picked: boolean; colour: s
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '2px 5px', fontSize: 11 }}>
         <b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{clip.label}</b>
-        {changed && <span title="This shot has its own settings" style={{ color: C.sel }}>●</span>}
+        {changed && <span data-look-mixer-changed={changed} title={changed === 'open' ? 'Changed, not decided yet what should happen to the change' : 'This shot has its own settings'} style={{ color: changed === 'open' ? C.warn : C.sel }}>●</span>}
         {ready?.error ? <span data-look-mixer-ready="error" title={`Could not draw: ${ready.error}`} style={{ color: C.warn }}>!</span>
           : full ? <span data-look-mixer-ready="yes" title="Drawn: plays at once" style={{ color: '#7fd18c' }}>✓</span>
           : ready && ready.drawn > 0 ? <span data-look-mixer-ready="part" title={`${ready.drawn} of ${ready.of} frames drawn`} style={{ color: C.dim, fontFamily: 'ui-monospace, monospace' }}>{Math.floor((ready.drawn / Math.max(1, ready.of)) * 100)}%</span> : null}

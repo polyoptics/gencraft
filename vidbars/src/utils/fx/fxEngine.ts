@@ -451,6 +451,29 @@ class FxEngine {
     this.gl.deleteFramebuffer(t.fb)
   }
 
+  /** A copy of `t` that outlives the run: not from the pool, not reclaimed by endRun, and release() leaves it
+   *  alone. `grey`: one channel only (a layer's alpha, read as .r), a quarter of the memory. Let it go with drop(). */
+  hold(t: Tex, grey = false): Tex {
+    const gl = this.gl
+    const tex = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texStorage2D(gl.TEXTURE_2D, 1, grey ? gl.R8 : gl.RGBA8, t.w, t.h)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    const fb = gl.createFramebuffer()!
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    return this.pass('copy', { tex, fb, w: t.w, h: t.h, half: false }, { src: t })
+  }
+
+  /** Free a held copy. */
+  drop(t: Tex): void {
+    this.gl.deleteTexture(t.tex)
+    this.gl.deleteFramebuffer(t.fb)
+  }
+
   /** Close a run. Every target it did not hand back returns to the pool
    *  (an effect that threw midway), then pooled targets with a long edge
    *  over `keepSide` are freed: only working sizes recur, so a save's

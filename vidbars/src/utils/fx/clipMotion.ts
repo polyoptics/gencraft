@@ -29,6 +29,8 @@ import { clipChunkError, setClipChunk, stripNeedsAux } from './aiEffects'
 import { clipChunks, openClip, type ClipChunkPlan, type OpenClip } from './clipSource'
 import { clipLane, clipLaneWaiting } from './clipRun'
 import { diskFileUrl } from '../diskUrl'
+import { clipDrawSide } from './aiEffects'
+import { drawAheadOne, heldDraw, heldHas, heldLacks, heldSide, heldStale, holdFine, holdFrame, stackOnce, type HoldOf } from './heldFrames'
 
 /** The long edge a played frame is composited at. */
 export const MOTION_SIDE = 960
@@ -178,11 +180,15 @@ interface Engine {
   /** What the tools must draw for it (chain drawingsFor), and when that last changed. */
   needs: string
   needsAt: number
+  /** When the strip last changed. */
+  sigAt: number
+  /** The strip whose frames are the only ones left on disk. */
+  swept: string
   clipSig: string
   clip: OpenClip | null
   opening: Promise<void> | null
   /** frame → its drawn picture and the strip it was drawn with. */
-  frames: Map<number, { sig: string; blob: Blob | null; url?: string; file?: string }>
+  frames: Map<number, { sig: string; needs: string; blob: Blob | null; url?: string; file?: string }>
   /** The strip whose frames on disk have been looked up (and the look-up). */
   diskSig: string
   diskLook: Promise<void> | null
@@ -222,7 +228,7 @@ export function motionAttach(key: string, items: ChainItem[] | null, onFrame?: (
   if (!e || e.clipSig !== clipSig) {
     if (e) motionDrop(key)
     e = {
-      key, items, sig: JSON.stringify(items), needs: drawingsFor(items), needsAt: 0, clipSig, clip: null, opening: null, frames: new Map(),
+      key, items, sig: JSON.stringify(items), needs: drawingsFor(items), needsAt: 0, sigAt: 0, swept: '', clipSig, clip: null, opening: null, frames: new Map(),
       onFrame: onFrame ?? null, drawing: false, timer: 0, lastTick: 0, shown: null, gen: 0,
       diskSig: '', diskLook: null, diskWrote: '',
     }
@@ -232,30 +238,143 @@ export function motionAttach(key: string, items: ChainItem[] | null, onFrame?: (
     void ensureOpen(e).then(() => { if (opts.showFirst && engines.get(key) === made) wake(made) })
     void fromDisk(e)
   }
-  if (onFrame) e.onFrame = onFrame
+  // (Someone new to show it to has not seen the frame on show: coming back to a shot puts it up again.)
+  if (onFrame && onFrame !== e.onFrame) { e.onFrame = onFrame; e.shown = null }
   const sig = JSON.stringify(items)
   if (sig !== e.sig) {
     e.items = items
     e.sig = sig
     const needs = drawingsFor(items)
     if (needs !== e.needs) { e.needs = needs; e.needsAt = performance.now() }
+    e.sigAt = performance.now()
     patch(key, { drawn: countDrawn(e) })
+    // The frame on show, from its held layers: at once, with the slider.
+    const v = view(key)
+    if (v?.engaged && e.onFrame) showHeld(e, v.frame)
     // Paused on a frame: draw it again with the new strip.
     wake(e)
   }
+  if (onFrame) look(e)
 }
+
+// ── The frames held on the GPU (heldFrames): the shot being looked at, the frame on show first, then on ahead of
+// the playhead until the whole shot is held. A mix slider then shows at once, paused or playing. ──
+const holdOf = (e: Engine): HoldOf | null => (e.clip?.workerId && e.key.startsWith('mix:')
+  ? { clip: e.clip, drawSide: clipDrawSide(Math.max(e.clip.w, e.clip.h), drawSideOf(e)), side: heldSide(e.clip, MOTION_SIDE) } : null)
+/** The frame the mixer shows of a shot: the playhead, or the one picked while it still shows a single picture. */
+function onShow(e: Engine): number {
+  const v = view(e.key)!
+  return v.engaged ? v.frame : v.first + Math.round((useStillAt.getState().at[e.key] ?? 0) * Math.max(0, v.end - v.first - 1))
+}
+const canHold = (e: Engine, frame: number): boolean => { const h = holdOf(e); return !!h && heldHas(h, e.items, frame) }
+/** Put a frame on show from its held layers. False when it is not held. */
+function showHeld(e: Engine, frame: number): boolean {
+  const h = holdOf(e)
+  if (!h || !e.onFrame || !heldHas(h, e.items, frame)) return false
+  const c = heldDraw(h, e.items, frame, !view(e.key)?.playing)
+  if (!c) return false
+  e.shown = { frame, sig: e.sig }
+  e.onFrame(c)
+  return true
+}
+/** The shot being looked at (not its followers: look B, the mask and the source share what it holds). */
+let front = ''
+let frontAt = 0
+let holding = false
+function look(e: Engine) {
+  if (!e.onFrame || e.key.includes('~') || !e.key.startsWith('mix:')) return
+  if (front !== e.key) { front = e.key; frontAt = performance.now() }
+  if (!holding) { holding = true; void holdLoop().catch(err => console.warn('[motion] hold', err)).finally(() => { holding = false }) }
+}
+const nap = (ms: number) => new Promise(r => window.setTimeout(r, ms))
+/** Frames read side by side while the whole shot is being held. */
+const HOLD_AT_ONCE = 4
+async function holdLoop(): Promise<void> {
+  // A drawing not there yet is asked for again after a while, not in a loop.
+  const missing = new Map<string, number>()
+  for (;;) {
+    const e = engines.get(front)
+    if (!e) return
+    await ensureOpen(e)
+    const h = holdOf(e), v = view(e.key)
+    if (!h || !v || engines.get(front) !== e) { if (engines.get(front) === e) return; continue }
+    const gone = (f: number) => performance.now() < (missing.get(`${e.key}|${e.needs}|${f}`) ?? 0)
+    const miss = (f: number, ms: number) => missing.set(`${e.key}|${e.needs}|${f}`, performance.now() + ms)
+    const sig = e.sig, here = onShow(e)
+    const still = () => front === e.key && onShow(e) === here && !view(e.key)?.playing
+    /** Put it on show, and from then on the shot shows its own frames. */
+    const up = () => {
+      if (!still() && !view(e.key)?.playing) return
+      if (!canHold(e, here)) return
+      if (!view(e.key)?.engaged) patch(e.key, { frame: here, engaged: true })
+      if (view(e.key)?.frame === here) showHeld(e, here)
+    }
+    const alone = `${e.key}|${e.needs}|${here}`
+    const settled = !e.needsAt || performance.now() - e.needsAt > SETTLE_MS
+    // The frame on show.
+    if (!heldHas(h, e.items, here, true) && !gone(here)) {
+      const got = await holdFrame(h, e.items, here, here)
+      if (got !== 'held') miss(here, got === 'part' ? 3000 : 1500)
+      up()
+      continue
+    }
+    if (!v.playing && heldHas(h, e.items, here, true) && alone !== lastFine) {
+      // Rested on it: the same frame at its drawings' own size.
+      await nap(120)
+      if (!still()) continue
+      if (await holdFine(h, e.items, here, still)) lastFine = alone
+      else miss(here, 3000)
+      up()
+    } else if (!v.playing && ahead !== alone && heldLacks(h, e.items, here)) {
+      // A dial that redraws: this frame alone first, then its stretch of the shot.
+      if (!settled) { await nap(120); continue }
+      ahead = alone
+      patch(e.key, { note: 'Drawing this frame' })
+      const needs = e.needs
+      const came = await drawAheadOne(h, e.items, here, () => still() && e.needs === needs)
+      if (view(e.key)?.note === 'Drawing this frame') patch(e.key, { note: undefined })
+      if (came) up()
+      continue
+    }
+    // The rest of the shot, once it has been looked at for a moment, on from the playhead.
+    if (performance.now() - frontAt < 900 && !v.playing) { await nap(150); continue }
+    const len = v.end - v.first
+    const next: number[] = []
+    const want = (f: number) => { if (next.length < HOLD_AT_ONCE && !next.includes(f) && !heldHas(h, e.items, f, true) && !gone(f)) next.push(f) }
+    // The part that plays (in and out points, a neighbour's end) comes first, from the frame that plays next.
+    if (v.playing) {
+      const [lo, hi] = partOf(v), from = comesNext(e.key, v)
+      for (let k = 0; k < hi - lo && next.length < HOLD_AT_ONCE; k++) want(lo + ((from - lo + k) % (hi - lo)))
+    }
+    for (let k = 1; k < len && next.length < HOLD_AT_ONCE; k++) want(v.first + ((here - v.first + k) % len))
+    if (!next.length) {
+      // Everything that can be held is. A drawing still being made is looked for again.
+      if ([...missing.values()].some(t => t > performance.now()) && e.sig === sig) { await nap(500); continue }
+      return
+    }
+    const got = await Promise.all(next.map(f => holdFrame(h, e.items, f, here)))
+    got.forEach((g, i) => { if (g !== 'held') miss(next[i], g === 'full' ? 20_000 : 5000) })
+    await nap(0)
+  }
+}
+let lastFine = ''
+let ahead = ''
 
 /** Whether a frame can be put on show now, in any version (`rel`: counted from the clip's first; unset:
  *  the one at the playhead). A changed look keeps its last picture up until the new one is made. */
 export function motionHolds(key: string, rel?: number): boolean {
   const e = engines.get(key), v = view(key)
-  return !!e && !!v && e.frames.has(rel === undefined ? v.frame : v.first + rel)
+  const f = !v ? 0 : rel === undefined ? v.frame : v.first + rel
+  return !!e && !!v && (e.frames.has(f) || canHold(e, f))
 }
 /** The frame at the playhead is from before the last change. */
 export function motionStale(key: string): boolean {
   const e = engines.get(key), v = view(key)
-  const f = e && v ? e.frames.get(v.frame) : undefined
-  return !!f && f.sig !== e!.sig
+  if (!e || !v) return false
+  const h = holdOf(e)
+  if (h && heldHas(h, e.items, v.frame)) return heldStale(h, e.items, v.frame)
+  const f = e.frames.get(v.frame)
+  return !!f && f.sig !== e.sig
 }
 
 /** Forget an engine: its frames and its state. */
@@ -279,7 +398,9 @@ export function motionRest(key: string): void {
   const e = engines.get(key)
   if (!e) return
   window.clearInterval(e.timer)
-  patch(key, { playing: false, drawAll: false, engaged: false })
+  // (A mixer's shot goes on being drawn meanwhile; a strip draws only what it plays.)
+  patch(key, { playing: false, engaged: false, ...(key.startsWith('mix:') ? {} : { drawAll: false }) })
+  look(e)
 }
 
 /** Which frame of its clip a still preview shows, 0 (first) to 1 (last), by
@@ -319,17 +440,19 @@ export const motionEngaged = (key: string): boolean => !!view(key)?.engaged
  *  as drawn, and are read when shown. Done once per strip. */
 function fromDisk(e: Engine): Promise<void> {
   if (e.diskSig === e.sig && e.diskLook) return e.diskLook
-  const sig = e.sig
+  const sig = e.sig, needs = e.needs
   e.diskSig = sig
   e.diskLook = Promise.all([diskFrames(e.key, hashOf(sig)), renderFrames(e.key, hashOf(sig))]).then(([fs, kept]) => {
     if (engines.get(e.key) !== e || e.sig !== sig || (!fs.length && !kept?.frames.length)) return
-    for (const f of fs) if (e.frames.get(f)?.sig !== sig) e.frames.set(f, { sig, blob: null })
+    for (const f of fs) if (e.frames.get(f)?.sig !== sig) e.frames.set(f, { sig, needs, blob: null })
     // The renderer's files: also over a frame this engine drew itself, which is only kept for the session.
-    for (const f of kept?.frames ?? []) { const x = e.frames.get(f); if (x?.sig !== sig || (!x.blob && !x.file)) e.frames.set(f, { sig, blob: null, file: renderFile(kept!.dir, f) }) }
+    for (const f of kept?.frames ?? []) { const x = e.frames.get(f); if (x?.sig !== sig || (!x.blob && !x.file)) e.frames.set(f, { sig, needs, blob: null, file: renderFile(kept!.dir, f) }) }
     if (fs.length) e.diskWrote = sig
     patch(e.key, { drawn: countDrawn(e) })
     const v = view(e.key)
-    if (v?.engaged) void show(e, v.frame)
+    // A shot arrived at whose frames are there: its own frame, not a still drawn for it.
+    if (v && !v.engaged && e.onFrame && e.clip && e.frames.has(onShow(e))) patch(e.key, { frame: onShow(e), engaged: true })
+    if (view(e.key)?.engaged) void show(e, view(e.key)!.frame)
   })
   return e.diskLook
 }
@@ -350,9 +473,10 @@ function ensureOpen(e: Engine): Promise<void> {
 }
 
 function countDrawn(e: Engine): number {
+  // A mix slider moved: what is drawn stays drawn, its frames are only put together again.
   let n = 0
   // (Only the frames that play: a shot trimmed since may hold one outside.)
-  for (const [k, f] of e.frames) if (f.sig === e.sig && (!e.clip || (k >= e.clip.first && k < e.clip.end))) n++
+  for (const [k, f] of e.frames) if ((f.sig === e.sig || f.needs === e.needs) && (!e.clip || (k >= e.clip.first && k < e.clip.end))) n++
   return n
 }
 
@@ -361,6 +485,7 @@ export function motionPlay(key: string, on: boolean): void {
   const e = engines.get(key)
   if (!e) return
   patch(key, { playing: on, engaged: true })
+  look(e)
   window.clearInterval(e.timer)
   if (on) {
     e.lastTick = performance.now()
@@ -398,10 +523,22 @@ export function motionSeek(key: string, f: number, rel = false): void {
   const frame = Math.max(v.first, Math.min(v.end - 1, Math.round(rel ? v.first + f : f)))
   patch(key, { frame, engaged: true })
   void show(e, frame)
+  look(e)
   wake(e)
 }
 
 /** Advance the playhead at the clip's rate, waiting on a frame not drawn yet. */
+/** The part of a shot that plays, [lo, hi), in the whole file's frames. */
+function partOf(v: MotionView): [number, number] {
+  const lo = Math.min(v.end - 1, v.first + Math.max(0, v.lo ?? 0))
+  return [lo, Math.max(lo + 1, Math.min(v.end, v.first + (v.hi ?? Infinity)))]
+}
+/** The frame that plays after the one on show. */
+function comesNext(key: string, v: MotionView): number {
+  const [lo, hi] = partOf(v)
+  return jumps.has(key) || v.frame + 1 >= hi || v.frame < lo ? lo : v.frame + 1
+}
+
 function tick(e: Engine) {
   const v = view(e.key)
   if (!v || !v.playing || !e.clip) { e.lastTick = performance.now(); return }
@@ -409,12 +546,11 @@ function tick(e: Engine) {
   const step = 1000 / Math.max(1, v.fps)
   if (now - e.lastTick < step) return
   e.lastTick = now - Math.min(step, now - e.lastTick - step)
-  const lo = Math.min(v.end - 1, v.first + Math.max(0, v.lo ?? 0))
-  const hi = Math.max(lo + 1, Math.min(v.end, v.first + (v.hi ?? Infinity)))
-  const jump = jumps.delete(e.key)
-  const next = jump || v.frame + 1 >= hi || v.frame < lo ? lo : v.frame + 1
+  const next = comesNext(e.key, v)
   // Not drawn yet (in any version): hold here until it is.
-  if (!e.frames.has(next)) { if (!e.drawing) wake(e); return }
+  if (!e.frames.has(next) && !canHold(e, next)) { if (!e.drawing) wake(e); return }
+  // (A jump stands until its frame is there to be shown.)
+  jumps.delete(e.key)
   patch(e.key, { frame: next })
   void show(e, next)
   // A frame shown from an older strip: draw it again ahead of the rest.
@@ -423,6 +559,7 @@ function tick(e: Engine) {
 
 /** Put a drawn frame on show (the newest version of it there is). */
 async function show(e: Engine, frame: number): Promise<void> {
+  if (showHeld(e, frame)) return
   const f = e.frames.get(frame)
   if (!f || !e.onFrame) return
   if (e.shown && e.shown.frame === frame && e.shown.sig === f.sig) return
@@ -468,9 +605,9 @@ function nextToDraw(e: Engine): number | null {
     if (stale(v.frame)) return v.frame
     if (!v.drawAll) return null
   }
-  const len = v.end - v.first
-  for (let k = 1; k <= len; k++) {
-    const f = v.first + ((v.frame - v.first + k) % len)
+  const len = v.end - v.first, from = v.playing ? comesNext(e.key, v) : v.frame + 1
+  for (let k = 0; k < len; k++) {
+    const f = v.first + ((from - v.first + k) % len)
     if (stale(f)) return f
   }
   return null
@@ -502,11 +639,22 @@ async function drawLoop(e: Engine): Promise<void> {
     await fromDisk(e)
     if (e.gen !== gen || engines.get(e.key) !== e || !e.clip) return
     const f = nextToDraw(e)
-    if (f === null) { patch(e.key, { note: undefined }); return }
+    if (f === null) {
+      patch(e.key, { note: undefined })
+      // All of it is on disk with this strip: the frames of the strips before go.
+      if (e.diskWrote === e.sig && e.swept !== e.sig && countNow(e) >= e.clip.end - e.clip.first) { e.swept = e.sig; void diskWrite(e.key, hashOf(e.sig), [], true) }
+      return
+    }
     // The renderer is drawing this shot with this look: its frames are taken in as they land (motionRescan).
     if (rendererHas(e.key, hashOf(e.sig))) { patch(e.key, { note: 'Being drawn by the renderer' }); return }
     const chunk = clipChunks(e.clip.first, e.clip.end, e.clip.n).find(c => f >= c.start && f < c.start + c.count)
     if (!chunk) return
+    // Still being changed: the frame on show follows from what is held; the shot is put together once it rests.
+    if (e.sigAt && performance.now() - e.sigAt < SETTLE_MS) { await nap(120); continue }
+    // Everything drawn already: its frames are put together from the layers, a few side by side, waiting for nobody.
+    const put = await stack(e, chunk, gen)
+    if (put === 'gone') return
+    if (put === 'some') continue
     // The slow part first, off the clip lane: the drawing tools draw the chunk
     // (minutes), while other shots' frames go on being put together. Then
     // its frames are put together from what was drawn (quick).
@@ -530,6 +678,64 @@ async function drawLoop(e: Engine): Promise<void> {
     const err = await drawChunk(e, chunk, f, gen)
     if (err) { patch(e.key, { error: err, note: undefined, playing: false, drawAll: false }); window.clearInterval(e.timer); return }
   }
+}
+
+/** Frames of the strip as it is now (countDrawn counts those whose drawings are there too). */
+function countNow(e: Engine): number {
+  let n = 0
+  for (const [k, f] of e.frames) if (f.sig === e.sig && k >= e.clip!.first && k < e.clip!.end) n++
+  return n
+}
+
+/** Put the next few frames of a chunk together from their kept layers. 'none': they are not all drawn. */
+async function stack(e: Engine, ch: ClipChunkPlan, gen: number): Promise<'some' | 'none' | 'gone'> {
+  const h = holdOf(e), v = view(e.key)
+  if (!h || !v) return 'none'
+  // Playing from what is held: the GPU and this thread are the player's. The kept frames are brought up after.
+  if (v.playing && canHold(e, v.frame)) { await nap(400); return 'some' }
+  const items = e.items, sig = e.sig, needs = e.needs
+  const len = v.end - v.first
+  const next: number[] = []
+  for (let k = 0; k < len && next.length < 3; k++) {
+    const f = v.first + ((v.frame - v.first + k) % len)
+    if (f >= ch.start && f < ch.start + ch.count && e.frames.get(f)?.sig !== sig) next.push(f)
+  }
+  if (!v.drawAll && !v.playing) next.length = Math.min(1, next.length)
+  const made = await Promise.all(next.map(f => stackOnce({ ...h, side: MOTION_SIDE }, items, f)))
+  if (e.gen !== gen || engines.get(e.key) !== e) return 'gone'
+  let some = false
+  for (const [i, c] of made.entries()) {
+    if (!c) continue
+    some = true
+    if (e.sig === sig) await keepFrame(e, next[i], c, sig, needs)
+    c.width = c.height = 0
+  }
+  if (some && e.sig === sig) { patch(e.key, { note: undefined, error: undefined, drawn: countDrawn(e) }); const now = view(e.key); if (now && next.includes(now.frame)) void show(e, now.frame) }
+  return some ? 'some' : 'none'
+}
+
+/** Keep a finished frame: in memory, and on disk once its strip has a few (a dial being dragged draws one frame
+ *  per value and must not push out a drawn shot). False when it came out empty. */
+async function keepFrame(e: Engine, f: number, canvas: HTMLCanvasElement, sig: string, needs: string): Promise<boolean> {
+  const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/jpeg', 0.88))
+  let kept: string | undefined
+  try { kept = canvas.toDataURL('image/jpeg', 0.88) } catch { /* not kept on disk */ }
+  if (!blob) return false
+  e.frames.delete(f)
+  e.frames.set(f, { sig, needs, blob, url: kept })
+  if (sig === e.sig && !e.key.includes('~')) {
+    const mine = [...e.frames.entries()].filter(([, x]) => x.sig === sig)
+    if (mine.length >= DISK_AFTER) {
+      const put = mine.filter(([, x]) => x.url).map(([n, x]) => [n, x.url!] as [number, string])
+      for (const [, x] of mine) x.url = undefined
+      e.diskWrote = sig
+      // (The frames of the strip before stay until all of this one's are there: they go on showing meanwhile.)
+      if (put.length) void diskWrite(e.key, hashOf(sig), put, false)
+    }
+  }
+  // Keep the newest; the oldest go first.
+  while (e.frames.size > KEEP_FRAMES) e.frames.delete(e.frames.keys().next().value!)
+  return true
 }
 
 /** One frame of the clip through the strip at `side` on its long edge (the
@@ -604,7 +810,6 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
           return f === from ? `The clip ends at frame ${ch.lo + got.urls.length}` : null
         }
         const v = view(e.key)!
-        const done = countDrawn(e)
         patch(e.key, { note: aux ? `Drawing frame ${f - v.first + 1} of ${total}` : `Frame ${f - v.first + 1} of ${total}` })
         const sig = e.sig
         const items = e.items
@@ -616,29 +821,11 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
         const out = r.outputs[0]
         for (const o of r.outputs.slice(1)) o.canvas.width = o.canvas.height = 0
         if (!out) return r.error ?? 'Nothing came out'
-        const blob = await new Promise<Blob | null>(res => out.canvas.toBlob(res, 'image/jpeg', 0.88))
-        let kept: string | undefined
-        try { kept = out.canvas.toDataURL('image/jpeg', 0.88) } catch { /* not kept on disk */ }
+        const ok = e.gen === gen ? await keepFrame(e, f, out.canvas, sig, needs) : true
         out.canvas.width = out.canvas.height = 0
-        if (!blob) return 'A frame came back empty'
+        if (!ok) return 'A frame came back empty'
         if (e.gen !== gen) return null
-        e.frames.delete(f)
-        e.frames.set(f, { sig, blob, url: kept })
-        // To disk once this strip has a few frames (a dial being dragged
-        // draws one frame per value and must not push out a drawn shot).
-        if (sig === e.sig && !e.key.includes('~')) {
-          const mine = [...e.frames.entries()].filter(([, x]) => x.sig === sig)
-          if (mine.length >= DISK_AFTER) {
-            const put = mine.filter(([, x]) => x.url).map(([n, x]) => [n, x.url!] as [number, string])
-            for (const [, x] of mine) x.url = undefined
-            const sweep = e.diskWrote !== sig
-            e.diskWrote = sig
-            if (put.length) void diskWrite(e.key, hashOf(sig), put, sweep)
-          }
-        }
-        // Keep the newest; the oldest go first.
-        while (e.frames.size > KEEP_FRAMES) e.frames.delete(e.frames.keys().next().value!)
-        patch(e.key, { drawn: sig === e.sig ? done + 1 : countDrawn(e) })
+        patch(e.key, { drawn: countDrawn(e) })
         const now = view(e.key)
         if (now && now.frame === f) void show(e, f)
       }

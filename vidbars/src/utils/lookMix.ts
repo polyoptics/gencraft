@@ -67,6 +67,8 @@ export function setShotTweak(nodeId: string, keys: Iterable<string>, effectId: s
       if (change === null) delete tw[effectId]
       else tw[effectId] = { ...t, ...(change.text !== undefined ? { text: change.text } : {}), ...(change.params ? { params: { ...t.params, ...change.params } } : {}) }
       s[k] = { ...s[k], tweaks: tw }
+      // Changed again: not decided on any more.
+      delete s[k].kept
     }
     return s
   })
@@ -90,12 +92,13 @@ export function resetShotParam(nodeId: string, keys: Iterable<string>, effectId:
 /** Drop the shots' own settings: back to the look as its Style card has it. One undo. */
 export function clearShots(nodeId: string, keys: Iterable<string>): void {
   checkpoint()
-  writeMix(nodeId, s => { for (const k of keys) s[k] = { ...s[k], tweaks: {} }; return s })
+  writeMix(nodeId, s => { for (const k of keys) { s[k] = { ...s[k], tweaks: {} }; delete s[k].kept } return s })
 }
 
 /** Make a shot's settings the look's own, for every shot that wears it. One
- *  undo. Resolves the Style card's id, or null when the shot has no look. */
-export function saveShotToStyle(nodeId: string, key: string, styles: ProjectGroup[]): string | null {
+ *  undo. `also`: shots with the very same change, which is in the look now too.
+ *  Resolves the Style card's id, or null when the shot has no look. */
+export function saveShotToStyle(nodeId: string, key: string, styles: ProjectGroup[], also: Iterable<string> = []): string | null {
   const shots = useFreeNodeStore.getState().nodes[nodeId]?.lookMix?.shots ?? {}
   const card = lookFor(shots, styles, key)
   const look = styleOf(card ?? undefined)
@@ -103,8 +106,96 @@ export function saveShotToStyle(nodeId: string, key: string, styles: ProjectGrou
   checkpoint()
   setStyleItems(card.id, tweakedItems(look.items, shots[key]?.tweaks))
   // These are the look's own now: the shot no longer differs from it.
-  writeMix(nodeId, s => { s[key] = { ...s[key], tweaks: {} }; return s })
+  writeMix(nodeId, s => { for (const k of new Set([key, ...also])) { s[k] = { ...s[k], tweaks: {} }; delete s[k].kept } return s })
   return card.id
+}
+
+// ── A changed look: what should happen to the change (the film look mixer's four choices) ──
+
+/** Does the shot play anything else than its look as the Style card has it? */
+export function shotChanged(shots: MixShots, styles: ProjectGroup[], key: string): boolean {
+  const tw = shots[key]?.tweaks
+  if (!tw || !Object.keys(tw).length) return false
+  const look = styleOf(lookFor(shots, styles, key) ?? undefined)
+  return !!look && JSON.stringify(tweakedItems(look.items, tw)) !== JSON.stringify(look.items)
+}
+/** Changed, and not decided yet. */
+export const shotUndecided = (shots: MixShots, styles: ProjectGroup[], key: string): boolean => !shots[key]?.kept && shotChanged(shots, styles, key)
+/** This shot and the others with the very same undecided change to the same look: one choice covers them all. */
+export function sameChange(shots: MixShots, styles: ProjectGroup[], key: string, keys: string[]): string[] {
+  if (!shotUndecided(shots, styles, key)) return [key]
+  const card = lookFor(shots, styles, key), sig = JSON.stringify(shotLookItems(shots, styles, key))
+  return keys.filter(k => k === key || (lookFor(shots, styles, k)?.id === card?.id && shotUndecided(shots, styles, k) && JSON.stringify(shotLookItems(shots, styles, k)) === sig))
+}
+/** The shots keep their own settings, as their own. One undo. */
+export function keepForShots(nodeId: string, keys: Iterable<string>): void {
+  checkpoint()
+  writeMix(nodeId, s => { for (const k of keys) s[k] = { ...s[k], kept: true }; return s })
+}
+/** Other shots get this shot's look and its own settings. One undo. */
+export function copyShotTo(nodeId: string, key: string, keys: Iterable<string>, styles: ProjectGroup[]): void {
+  checkpoint()
+  writeMix(nodeId, s => {
+    const from = s[key], style = lookFor(s, styles, key)?.id
+    for (const k of keys) if (k !== key) {
+      s[k] = { ...s[k], ...(style ? { style } : {}), tweaks: structuredClone(from?.tweaks ?? {}) }
+      if (from?.kept) s[k].kept = true; else delete s[k].kept
+    }
+    return s
+  })
+}
+
+// ── Setups: the look of every shot, under a name (the film look mixer's own). The one in use is `shots`; the
+// others wait in `setups`. A shot's flag is a note about the shot, not part of a setup: it stays as setups change. ──
+type Mix = NonNullable<FreeNodeData['lookMix']>
+export const mainSetup = (m: Mix | undefined): string => m?.setup ?? 'Setup 1'
+const mixOf = (nodeId: string): Mix | undefined => useFreeNodeStore.getState().nodes[nodeId]?.lookMix
+const setMix = (nodeId: string, m: Mix) => { checkpoint(); useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: m }) }
+const bare = (shots: MixShots): MixShots => Object.fromEntries(Object.entries(shots).map(([k, v]) => { const { flag: _f, note: _n, ...rest } = v; return [k, rest] }))
+/** Why a setup cannot have this name, or null. */
+function badName(m: Mix | undefined, name: string): string | null {
+  if (!name) return 'Give it a name'
+  return name === mainSetup(m) || m?.setups?.[name] ? `There is already a setup called ${name}` : null
+}
+/** Swap every shot to another setup; the one in use is kept as it is. One undo. */
+export function openSetup(nodeId: string, name: string): void {
+  const m = mixOf(nodeId), next = m?.setups?.[name]
+  if (!m || !next) return
+  const { [name]: _, ...rest } = m.setups!
+  const shots: MixShots = { ...next.shots }
+  for (const [k, v] of Object.entries(m.shots)) if (v.flag) shots[k] = { ...shots[k], flag: v.flag, ...(v.note ? { note: v.note } : {}) }
+  setMix(nodeId, { ...m, shots, setup: name, setups: { ...rest, [mainSetup(m)]: { shots: bare(m.shots), at: Date.now() } } })
+}
+/** Go on in a new setup that starts as this one; this one keeps what it has now. Resolves why not, or null. */
+export function saveAsSetup(nodeId: string, name: string): string | null {
+  const m = mixOf(nodeId) ?? { shots: {} }, to = name.trim(), bad = badName(m, to)
+  if (bad) return bad
+  setMix(nodeId, { ...m, setup: to, setups: { ...m.setups, [mainSetup(m)]: { shots: bare(m.shots), at: Date.now() } } })
+  return null
+}
+export function duplicateSetup(nodeId: string, of: string, name: string): string | null {
+  const m = mixOf(nodeId) ?? { shots: {} }, to = name.trim(), bad = badName(m, to)
+  if (bad) return bad
+  const shots = of === mainSetup(m) ? bare(m.shots) : m.setups?.[of]?.shots
+  if (!shots) return `There is no setup called ${of}`
+  setMix(nodeId, { ...m, setups: { ...m.setups, [to]: { shots: structuredClone(shots), at: Date.now() } } })
+  return null
+}
+export function renameSetup(nodeId: string, of: string, name: string): string | null {
+  const m = mixOf(nodeId) ?? { shots: {} }, to = name.trim()
+  if (to === of) return null
+  const bad = badName(m, to)
+  if (bad) return bad
+  if (of === mainSetup(m)) { setMix(nodeId, { ...m, setup: to }); return null }
+  const { [of]: was, ...rest } = m.setups ?? {}
+  if (was) setMix(nodeId, { ...m, setups: { ...rest, [to]: was } })
+  return null
+}
+export function deleteSetup(nodeId: string, name: string): void {
+  const m = mixOf(nodeId)
+  if (!m?.setups?.[name]) return
+  const { [name]: _, ...rest } = m.setups
+  setMix(nodeId, { ...m, setups: rest })
 }
 
 /** A shot's settings as a NEW look: a Style card of its own, set down
@@ -139,7 +230,7 @@ export async function saveShotAsNewLook(nodeId: string, key: string, styles: Pro
   wear.add(key)
   writeMix(nodeId, s => {
     for (const [k, id] of worn) if (id && !s[k]?.style) s[k] = { ...s[k], style: id }
-    for (const k of wear) s[k] = { style: made.id, tweaks: {} }
+    for (const k of wear) { s[k] = { ...s[k], style: made.id, tweaks: {} }; delete s[k].kept }
     return s
   })
   return made

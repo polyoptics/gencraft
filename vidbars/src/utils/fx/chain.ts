@@ -13,7 +13,7 @@
 import { fx, fitSource, type FxSource, type Tex } from './fxEngine'
 import { EFFECTS, FX_REF_SIDE, effectParams, knownKind, type EffectKind } from './effects'
 import { resolveMediaUrl } from '../useResolvedMedia'
-import { drawingsOf, prepareAux, auxFor, releaseAux, warmAux } from './aiEffects'
+import { HELD_URL, drawingsOf, heldRequests, prepareAux, auxFor, releaseAux, warmAux, type HeldLayers } from './aiEffects'
 
 export type ChainItem =
   | { id: string; kind: 'source'; url: string; label: string
@@ -217,6 +217,44 @@ export function warmChain(items: ChainItem[], clip: { id: string; start: number;
 }
 /** What the drawing tools must draw for this strip (aiEffects drawingsOf). */
 export const drawingsFor = (items: ChainItem[]): string => drawingsOf(planChain(effectiveItems(items)).steps.map(s => s.item))
+
+/** What a strip needs held to be put together without asking for anything (aiEffects heldRequests), or null when it
+ *  cannot be: it blends in another picture, or lays look rows. */
+export function heldNeeds(items: ChainItem[], drawSide: number): ReturnType<typeof heldRequests>['list'] | null {
+  const steps = planChain(effectiveItems(items)).steps
+  if (steps.some(s => s.other || s.item.effect === 'combine' || EFFECTS[s.item.effect].blend)) return null
+  return heldRequests(steps.map(s => s.item), drawSide).list
+}
+
+/** A frame through the strip from what is held on the GPU: the picture and its drawings' layers. At once (a few
+ *  milliseconds): what a mix slider shows while it moves. The same passes as runChain, on the same layers. */
+export function drawHeld(items: ChainItem[], drawSide: number, pic: Tex, held: Map<string, HeldLayers>): HTMLCanvasElement | null {
+  const e = fx()
+  if (!e) return null
+  const steps = planChain(effectiveItems(items)).steps.map(s => s.item)
+  const aux = { reqs: heldRequests(steps, drawSide).reqs, pending: [], held }
+  try {
+    let cur = e.pass('copy', e.target(pic.w, pic.h), { src: pic })
+    for (const [i, item] of steps.entries()) {
+      const def = EFFECTS[item.effect]
+      const got = def.needs || item.inputs?.length ? auxFor(e, aux, steps, i, HELD_URL, cur, pic) : {}
+      let next = got ? def.run(e, cur, effectParams(item.effect, item.params), null, got) : e.pass('copy', e.target(cur.w, cur.h), { src: cur })
+      if (got?.mask && !def.needs) {
+        const limited = e.pass('layerOver', e.target(cur.w, cur.h), { src: cur, C: next, A: got.mask, S: cur, blendMode: 0, strength: 1 })
+        e.release(next)
+        next = limited
+      }
+      releaseAux(e, got)
+      e.release(cur)
+      cur = next
+    }
+    const out = e.toCanvas(cur)
+    return e.gl.isContextLost() ? null : out
+  } catch (err) {
+    console.warn('[fx] held frame:', err)
+    return null
+  } finally { e.endRun(FX_REF_SIDE) }
+}
 
 export async function runChain(items: ChainItem[], maxSide: number, previewSide: number | false = 220, opts: {
   live?: boolean
