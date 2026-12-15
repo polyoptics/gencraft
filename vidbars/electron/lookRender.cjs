@@ -185,9 +185,22 @@ async function encodeShot(dir, meta, clip, outFile, gif) {
   }
   const tmp = outFile.replace(/(\.\w+)$/, '.part$1')
   args[args.length - 1] = tmp
-  try { await ffmpeg(args); fs.renameSync(tmp, outFile) } finally { try { fs.unlinkSync(tmp) } catch { /* made, or never begun */ } }
+  try {
+    await ffmpeg(args)
+    // Named as finished only once every frame reads back from it.
+    if (!gif) {
+      const n = await framesIn(tmp)
+      if (n !== null && n !== count) throw new Error(`Its movie has ${n} frames, not ${count}`)
+    }
+    fs.renameSync(tmp, outFile)
+  } finally { try { fs.unlinkSync(tmp) } catch { /* made, or never begun */ } }
   return outFile
 }
+
+/** How many pictures a movie file holds, read back from it; null when that can not be asked. */
+const framesIn = file => new Promise(resolve =>
+  execFile(sk.bin('ffprobe'), ['-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', file],
+    { windowsHide: true }, (err, out) => { const n = parseInt(String(out).trim(), 10); resolve(err || !Number.isFinite(n) ? null : n) }))
 
 /** The newest change anywhere under a folder (a drawing being made writes there), 0 when it has none. */
 function newestIn(dir) {
