@@ -281,12 +281,34 @@ if PEEK:
     os.makedirs = _kept_dirs
 
 
+# A worker can be ended in the middle of anything (the renderer's watchdog, a power cut). What it leaves must never
+# pass for finished: files are written beside their place and then named, folders are named when they are whole.
+PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def whole_png(path):
+    """Is this PNG there, to its last byte?"""
+    try:
+        with open(path, "rb") as f:
+            f.seek(-len(PNG_END), 2)
+            return f.read() == PNG_END
+    except OSError:
+        return False
+
+
+def write_json(path, v):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(v, f)
+    os.replace(tmp, path)
+
+
 def put_frames(folder, frames, side=None):
     """frames (paths) as folder/NNNN.png, BGR (alpha dropped); side: long edge at most this."""
     os.makedirs(folder, exist_ok=True)
     for i, p in enumerate(frames):
         f = os.path.join(folder, "%04d.png" % i)
-        if os.path.exists(f):
+        if whole_png(f):
             continue
         kept_only()
         img = cv2.imread(p, cv2.IMREAD_COLOR)
@@ -295,7 +317,10 @@ def put_frames(folder, frames, side=None):
         if side and max(img.shape[:2]) > side:
             k = side / max(img.shape[:2])
             img = cv2.resize(img, (round(img.shape[1] * k), round(img.shape[0] * k)), interpolation=cv2.INTER_AREA)
-        cv2.imwrite(f, img)
+        tmp = "%s.%d.part.png" % (folder, os.getpid())  # (beside the folder: whatever is in it is a frame)
+        if not cv2.imwrite(tmp, img):
+            raise ValueError("could not write frame %d" % i)
+        os.replace(tmp, f)
 
 
 def base(req):
@@ -494,7 +519,7 @@ def segment_clip(req):
                     h, w = cv2.imread(os.path.join(d, f)).shape[:2]
                     cv2.imwrite(os.path.join(mdir + ".tmp", o, f), np.full((h, w), 255, np.uint8))
             os.replace(mdir + ".tmp", mdir)
-            json.dump(["picture"], open(os.path.join(root, "clips", clip + "_done.json"), "w"))
+            write_json(os.path.join(root, "clips", clip + "_done.json"), ["picture"])
         return root, clip, {}
     objs = objects_of(req)
     if req.get("engine") == "sam3":
@@ -509,7 +534,7 @@ def segment_clip(req):
     if not os.path.exists(done):
         kept_only()
         clip_like(root, clip)
-        json.dump(find_instances(root, clip, objs), open(done, "w"))
+        write_json(done, find_instances(root, clip, objs))
     return root, clip, objs
 
 
@@ -675,9 +700,10 @@ def subject_scales(root, mclip, req):
             kept_only()
             for e in os.listdir(mdir):
                 if os.path.isdir(os.path.join(mdir, e)):
-                    os.makedirs(os.path.join(ldir, e), exist_ok=True)
+                    os.makedirs(os.path.join(ldir + ".tmp", e), exist_ok=True)
                     for i in range(4):
-                        shutil.copy(os.path.join(mdir, e, "%04d.png" % (i % n)), os.path.join(ldir, e, "%04d.png" % i))
+                        shutil.copy(os.path.join(mdir, e, "%04d.png" % (i % n)), os.path.join(ldir + ".tmp", e, "%04d.png" % i))
+            os.replace(ldir + ".tmp", ldir)
         clip = long
     S.VIEW = {clip: {e: v for e, v in view.items() if e in elements}}
     groups, area = S.measure(clip, {e: e for e in elements})
@@ -749,7 +775,9 @@ def op_lines(req):
 def ensure_depth(root):
     """The picture's depth (tools/depth.py on all its frames, once): the .npy paths."""
     dd = os.path.join(root, "clips", "d_depth")
-    if not os.path.isdir(dd) or not os.listdir(dd):
+    # (depth.py writes one file a frame into this folder: fewer, or one cut short, and it was ended half-way.)
+    sizes = [os.path.getsize(os.path.join(dd, f)) for f in os.listdir(dd)] if os.path.isdir(dd) else []
+    if len(sizes) < len(os.listdir(os.path.join(root, "clips", "src"))) or len(set(sizes)) != 1:
         kept_only()
         clip_like(root, "d")
         run_tool(os.path.join(TOOLS, "depth.py"), root, ["d"])
@@ -998,12 +1026,6 @@ def marks_clip(root, lclip, n_src):
     if os.path.isdir(os.path.join(c, name)):
         return name
     n = max(4, n_src)
-    for sub, ext in (("", ".png"), ("_depth", ".npy")):
-        src = os.path.join(c, lclip + sub)
-        if os.path.isdir(src):
-            os.makedirs(os.path.join(c, name + sub), exist_ok=True)
-            for t in range(n):
-                shutil.copy(os.path.join(src, "%04d%s" % (min(t, n_src - 1), ext)), os.path.join(c, name + sub, "%04d%s" % (t, ext)))
     md = os.path.join(c, lclip + "_matte")
     if os.path.isdir(md):
         for o in os.listdir(md):
@@ -1011,6 +1033,16 @@ def marks_clip(root, lclip, n_src):
                 os.makedirs(os.path.join(c, name + "_matte", o), exist_ok=True)
                 for t in range(n):
                     shutil.copy(os.path.join(md, o, "%04d.png" % min(t, n_src - 1)), os.path.join(c, name + "_matte", o, "%04d.png" % t))
+    # The frames last, and named when they are all there: their folder is what says the clip is made.
+    for sub, ext in (("_depth", ".npy"), ("", ".png")):
+        src = os.path.join(c, lclip + sub)
+        if os.path.isdir(src):
+            to = os.path.join(c, name + sub + ("" if sub else ".tmp"))
+            os.makedirs(to, exist_ok=True)
+            for t in range(n):
+                shutil.copy(os.path.join(src, "%04d%s" % (min(t, n_src - 1), ext)), os.path.join(to, "%04d%s" % (t, ext)))
+            if not sub:
+                os.replace(to, os.path.join(c, name))
     return name
 
 
@@ -1159,7 +1191,7 @@ def op_look(req):
         try:
             run_tool(os.path.join(TOOLS_SCALE, spec["script"]), root, argv, [TOOLS_SCALE])
         except Exception:
-            if not all(os.path.exists(layer(sub, t)) for sub, _ in spec["layers"] for t in range(n_src)):
+            if not all(whole_png(layer(sub, t)) for sub, _ in spec["layers"] for t in range(n_src)):
                 raise
             print("(the look stopped after its layers: %s)" % traceback.format_exc().strip().splitlines()[-1])
         os.makedirs(res + ".tmp", exist_ok=True)

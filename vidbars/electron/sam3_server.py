@@ -175,7 +175,9 @@ def op_segment(req):
                 cv2.imwrite(os.path.join(mdir, "figure", "%04d.png" % i),
                             clean(np.maximum.reduce([ms[i] for _, ms in named])) * 255)
         os.makedirs(cdir, exist_ok=True)
-        json.dump([n for n, _ in named], open(done, "w"))
+        with open(done + ".tmp", "w") as f:  # (named when it is whole: it is what says the masks are all there)
+            json.dump([n for n, _ in named], f)
+        os.replace(done + ".tmp", done)
         print("SAM 3 found: %s" % (", ".join(n for n, _ in named) or "nothing"))
     out = {}
     if os.path.isdir(mdir):

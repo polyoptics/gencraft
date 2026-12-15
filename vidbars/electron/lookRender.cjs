@@ -48,6 +48,8 @@ const HANDS = Math.max(1, Math.min(4, num('VIDBARS_RENDER_HANDS', 2)))
 const MAX_TRIES = 3
 /** A drawing whose folder has had nothing written to it for this long is stuck. */
 const QUIET_MS = num('VIDBARS_RENDER_QUIET_MS', 12 * 60_000)
+/** How often that folder is looked at (well within QUIET_MS, or a drawing that is moving reads as quiet). */
+const LOOK_MS = Math.min(60_000, QUIET_MS / 4)
 /** A drawing is stuck, whatever it writes, after this long plus PER_FRAME_MS for every frame (at 1400 px). */
 const BASE_MS = num('VIDBARS_RENDER_BASE_MS', 15 * 60_000)
 const PER_FRAME_MS = num('VIDBARS_RENDER_FRAME_MS', 20_000)
@@ -281,8 +283,8 @@ function watch() {
       }
       const hard = (BASE_MS + p.job.clip.count * PER_FRAME_MS * ((p.job.side || 1400) / 1400) ** 2) * patience
       if (now - p.started > hard) { stuck(hand, `drawing ${what(p.job)} did not finish in ${mins(hard)}`); continue }
-      // Its folder is looked at once a minute: nothing new there for a long time, and it is stuck.
-      if (now - p.looked > 60_000) {
+      // Its folder is looked at now and then: nothing new there for a long time, and it is stuck.
+      if (now - p.looked > LOOK_MS) {
         p.looked = now
         p.active = Math.max(p.active, newestIn(sk.jobCacheDir(p.job)))
       }

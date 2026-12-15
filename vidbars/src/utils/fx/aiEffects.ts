@@ -516,8 +516,9 @@ function askChunk(r: Req, stepId: string): Promise<void> {
   }
   return p.then(async () => {
     const k = chunkFiles.get(r.key)
-    if (!k) { keep(r.key, { error: 'nothing came back for this frame' }); return }
-    if ('error' in k) { keep(r.key, k); return }
+    // (An error goes with the frame, as a drawing does: kept on, the chunk's next try took this frame for asked,
+    // was never told it had failed, and passed the bare picture on as a finished frame.)
+    if (!k || 'error' in k) { keep(r.key, k ?? { error: 'nothing came back for this frame' }); shown.push(r.key); return }
     const imgs = Object.fromEntries(await Promise.all(Object.entries(k.files)
       .map(async ([n, p_]) => [n, p_ ? await decode(diskFileUrl(p_)) : null] as const)))
     keep(r.key, { imgs, colors: k.colors, scales: k.scales })
