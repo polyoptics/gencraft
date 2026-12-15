@@ -179,6 +179,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const bakeStop = useRef(false)
   // ── The renderer (electron/lookRender.cjs): in the desktop app, drawing every shot and baking are done by a
   // program of its own, which goes on with VidBars closed. The mixer starts its jobs and shows how they stand. ──
+  useLookRender(s => s.off)
   const viaRenderer = canRender()
   const rv = useLookRender(s => s.byNode[nodeId])
   /** A shot as the tool's newest draw job has it, when that job drew (or draws) the look it wears now. */

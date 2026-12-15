@@ -293,10 +293,14 @@ export interface RenderView {
   /** Per moving shot, the look it wears now (hashed). */
   looks: Record<string, string>
 }
-export const useLookRender = create<{ byNode: Record<string, RenderView> }>(() => ({ byNode: {} }))
+export const useLookRender = create<{ byNode: Record<string, RenderView>; off: boolean }>(() => ({ byNode: {}, off: false }))
 
-/** Whether this window can hand work to the renderer (the desktop app, restarted since it got one). */
+/** Whether this window can hand work to the renderer: the desktop app, restarted since it got one. A window
+ *  reloaded onto new code while the app itself is still the one from before has the calls but nothing behind
+ *  them to answer (`off`); it goes on drawing in the window, as it did, until the app is opened again. */
 export const canRender = (): boolean => typeof window !== 'undefined' && !!window.vidbarsDesktop?.lookRenderStart && !!window.vidbarsDesktop.lookRenderState
+  && !useLookRender.getState().off
+if (typeof window !== 'undefined') void window.vidbarsDesktop?.lookRenderState?.('', []).catch(() => { useLookRender.setState({ off: true }) })
 /** Waiting or being drawn. */
 export const renderOpen = (s: LookRenderStatus | null | undefined): boolean => !!s && (s.state === 'waiting' || s.state === 'running')
 
