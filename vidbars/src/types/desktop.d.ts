@@ -56,6 +56,24 @@ export interface VidbarsDesktop {
    *  the look's colours, drawn at long edge `side` with `dials`; formhatch /
    *  bghatch their multiply and screen layers (look_formhatch.py,
    *  look_bg_depthhatch.py). */
+  /** The standalone look renderer (electron/lookRender.cjs), a program of its own that goes on with VidBars
+   *  closed. Start a job: resolves its id. */
+  lookRenderStart?(job: LookRenderJob): Promise<{ id?: string; error?: string }>
+  lookRenderStop?(id: string): Promise<boolean>
+  /** How a Film Look tool's newest draw and bake jobs stand, whether the renderer is running, and how far
+   *  each listed shot is drawn on disk through the look named. */
+  lookRenderState?(nodeId: string, list: { key: string; engine: string; look: string }[]): Promise<{
+    renderer: boolean; draw: LookRenderStatus | null; bake: LookRenderStatus | null
+    drawn: Record<string, { drawn: number; of: number }>
+  } | null>
+  /** The frames kept for a shot (by its engine key) through a look: NNNNNN.jpg in `dir`. */
+  lookRenderFrames?(engine: string, look: string): Promise<{ dir: string; frames: number[] } | null>
+  /** Draw this shot of a job next (the one being looked at). */
+  lookRenderFirst?(id: string, key: string): Promise<boolean>
+  /** A finished bake's results are on the canvas now. False when they already were. */
+  lookRenderCollected?(id: string): Promise<boolean>
+  /** Start the renderer on whatever is still to draw. */
+  lookRenderResume?(): Promise<{ started?: boolean; error?: string }>
   mixerStatus?(): Promise<{ running: boolean; starting: boolean; url: string }>
   mixerStart?(): Promise<{ url?: string; error?: string; log?: string }>
   mixerView?(): Promise<{
@@ -135,4 +153,37 @@ declare global {
   interface Window {
     vidbarsDesktop?: VidbarsDesktop
   }
+}
+
+/** A job for the standalone look renderer: the shots, each with the look it wears. */
+export interface LookRenderJob {
+  nodeId: string
+  mode: 'draw' | 'bake'
+  /** A bake: join the finished shots into one film. */
+  film?: boolean
+  filmName?: string
+  shots: {
+    key: string; label: string
+    /** The look mixer's engine key for the shot ('mix:<tool>:<shot>'). */
+    engine: string
+    /** The shot's chain, hashed (utils/fx/clipMotion hashOf): its frames are kept under it. */
+    look: string
+    /** The chain: the shot as its first picture, then the look's effects. */
+    items: unknown[]
+    /** A bake: the file's name. */
+    name?: string
+    /** A still picture (a bake makes a picture of it); held this many seconds in a film. */
+    still?: boolean; hold?: number
+  }[]
+}
+export interface LookRenderStatus {
+  id: string; mode: 'draw' | 'bake'; nodeId: string
+  state: 'waiting' | 'running' | 'done' | 'stopped' | 'failed'
+  note?: string; hands?: number; created?: number; started?: number; finished?: number
+  /** It reads as under way, but no renderer is running: it was cut short. */
+  interrupted?: boolean
+  collected?: boolean
+  shots: Record<string, { label: string; look?: string; state: 'waiting' | 'drawing' | 'done' | 'stuck' | 'failed'
+    drawn: number; of: number; tries: number; note?: string; error?: string; out?: string; video?: boolean }>
+  film?: { state: 'making' | 'done' | 'failed'; path?: string; error?: string }
 }

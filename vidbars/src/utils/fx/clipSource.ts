@@ -90,7 +90,7 @@ export interface ClipRef { url: string; clipIn?: number; clipOut?: number; label
 
 /** A clip's own file on this computer, for the worker: a file referenced in
  *  place as it is; a GIF kept inside the project written out first. */
-async function onDisk(url: string): Promise<string | null> {
+export async function clipFileUrl(url: string): Promise<string | null> {
   if (url.startsWith('/')) return url
   const d = window.vidbarsDesktop
   if (!d?.saveImage || !(isMediaRef(url) || isDataUrl(url))) return null
@@ -138,7 +138,7 @@ export function openClip(ref: ClipRef): Promise<OpenClip | { error: string }> {
 async function open(ref: ClipRef): Promise<OpenClip | { error: string }> {
   const d = window.vidbarsDesktop
   if (d?.sketchClip && d.sketchClipFrames) {
-    const file = await onDisk(ref.url)
+    const file = await clipFileUrl(ref.url)
     if (file) {
       const info = await d.sketchClip(file)
       if (!('error' in info)) {

@@ -101,6 +101,16 @@ contextBridge.exposeInMainWorld('vidbarsDesktop', {
   cutMovieClose: (id, name) => ipcRenderer.invoke('vb:cut-movie-close', id, name),
   cutMovieDrop: (id) => ipcRenderer.invoke('vb:cut-movie-drop', id),
 
+  /** The standalone look renderer (electron/lookRender.cjs): hand it a job, stop one, read how a Film Look
+   *  tool's jobs stand and how far its shots are drawn on disk, the frames kept for a shot and look. */
+  lookRenderStart: (job) => ipcRenderer.invoke('vb:look-render-start', job),
+  lookRenderStop: (id) => ipcRenderer.invoke('vb:look-render-stop', id),
+  lookRenderState: (nodeId, list) => ipcRenderer.invoke('vb:look-render-state', nodeId, list),
+  lookRenderFrames: (engine, look) => ipcRenderer.invoke('vb:look-render-frames', engine, look),
+  lookRenderFirst: (id, key) => ipcRenderer.invoke('vb:look-render-first', id, key),
+  lookRenderCollected: (id) => ipcRenderer.invoke('vb:look-render-collected', id),
+  lookRenderResume: () => ipcRenderer.invoke('vb:look-render-resume'),
+
   /** The Film Look panel: is the look mixer's server up, and its address. */
   mixerStatus: () => ipcRenderer.invoke('vb:mixer-status'),
 

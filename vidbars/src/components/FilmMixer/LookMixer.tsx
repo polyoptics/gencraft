@@ -16,7 +16,8 @@ import { cardFaceSize, createMediaCard } from '../../utils/cardGrid'
 import { markNew } from '../../utils/newCards'
 import { styleEffects, styleOf, tweakedItems } from '../../utils/styleCard'
 import { deckGifShots, makeDeckMovie } from '../../utils/makeGif'
-import { type MixView, writeMix, clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak } from '../../utils/lookMix'
+import { type MixView, writeMix, clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak,
+  canRender, renderFirst, renderOpen, startRender, stopRender, useLookRender } from '../../utils/lookMix'
 
 /** The LOOK MIXER (Brian 2026-11-13: "a general mix-all tool, centered
  *  around using the looks, modifying the settings, and applying them across
@@ -176,6 +177,26 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null)
   const [bake, setBake] = useState<{ text: string; stop: boolean } | null>(null)
   const bakeStop = useRef(false)
+  // ── The renderer (electron/lookRender.cjs): in the desktop app, drawing every shot and baking are done by a
+  // program of its own, which goes on with VidBars closed. The mixer starts its jobs and shows how they stand. ──
+  const viaRenderer = canRender()
+  const rv = useLookRender(s => s.byNode[nodeId])
+  /** A shot as the tool's newest draw job has it, when that job drew (or draws) the look it wears now. */
+  const jobShot = (c: DockedClip) => {
+    const v = rv?.draw?.shots[c.key]
+    return v && v.look === rv!.looks[c.key] ? v : null
+  }
+  /** How a job stands, in a line: what it says, and why the first shot that could not be drawn could not. */
+  const jobLine = (j: NonNullable<typeof rv>['draw']): string => {
+    if (!j) return ''
+    const bad = Object.values(j.shots).find(v => v.state === 'failed') ?? Object.values(j.shots).find(v => v.state === 'stuck')
+    const now = Object.values(j.shots).filter(v => v.state === 'drawing').map(v => `${v.label}: ${v.note ?? `${v.drawn}/${v.of}`}`).join(', ')
+    return `${j.note ?? ''}${now ? ` · ${now}` : ''}${bad?.error ? ` · ${bad.label}: ${bad.error}` : ''}`
+  }
+  const renderLine = renderOpen(rv?.bake) ? `Baking on its own, VidBars can be closed · ${jobLine(rv!.bake)}`
+    : renderOpen(rv?.draw) ? `Drawing on its own, VidBars can be closed · ${jobLine(rv!.draw)}`
+    : rv?.bake && rv.bake.finished && Date.now() - rv.bake.finished < 10 * 60_000 ? `Bake ${rv.bake.state === 'done' ? 'done' : rv.bake.state} · ${jobLine(rv.bake)}`
+    : rv?.draw && rv.draw.state === 'failed' ? jobLine(rv.draw) : ''
   const i = Math.min(index, Math.max(0, clips.length - 1))
   const clip = clips[i]
   const selected = sel.size ? sel : new Set(clip ? [clip.key] : [])
@@ -244,6 +265,15 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     return () => { dead = true; off() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curKey, itemsSig, stillAt, m0Engaged])
+
+  // The shot being looked at is the renderer's next, when it is still waiting its turn.
+  const drawJob = renderOpen(rv?.draw) ? rv!.draw!.id : ''
+  useEffect(() => {
+    if (!clip || !drawJob) return
+    const t = window.setTimeout(() => renderFirst(nodeId, clip.key), 1500)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [curKey, drawJob])
 
   // Every other shot that has been played keeps its frames, following its
   // look as it changes; a shot no longer docked lets them go.
@@ -380,6 +410,17 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   // ── Baking ──
   const runBake = async (which: DockedClip[], film = false) => {
     if (bake || !which.length) return
+    // In the desktop app the bake is the renderer's work, a program of its own: it goes on with VidBars
+    // closed, and its movies are set down below the mixer when it is done (utils/lookMix collectBake).
+    if (viaRenderer) {
+      if (renderOpen(rv?.bake)) return
+      setPlaying(false)
+      setBake({ text: 'Starting the renderer…', stop: false })
+      const r = await startRender(nodeId, which, styles, which.map(c => c.key), 'bake', film)
+      setBake('error' in r ? { text: `made 0: ${r.error}`, stop: false } : r.left.length ? { text: `made 0 of ${r.left.join(', ')}: not a file on this computer`, stop: false } : null)
+      if ('error' in r || r.left.length) window.setTimeout(() => setBake(null), 12000)
+      return
+    }
     bakeStop.current = false
     setBake({ text: 'Starting…', stop: false })
     setPlaying(false)
@@ -436,8 +477,12 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const drawShots = (list: DockedClip[], on: boolean) => drawAhead(nodeId, clips, styles, list.map(c => c.key), on)
   const drawnOf = (c: DockedClip): { drawn: number; of: number; error?: string } | null => {
     const e = engines[keyOf(nodeId, c)]
-    if (!e || !moves(c)) return null
-    return { drawn: e.drawn, of: Math.max(0, e.end - e.first), ...(e.error ? { error: e.error } : {}) }
+    if (!moves(c)) return null
+    // What the renderer has put on disk for the look the shot wears now counts, engine or none.
+    const kept = rv?.drawn[c.key]
+    if (!e) return kept ? { ...kept, ...(jobShot(c)?.state === 'failed' ? { error: jobShot(c)!.error ?? 'could not be drawn' } : {}) } : null
+    const of = Math.max(0, e.end - e.first) || kept?.of || 0
+    return { drawn: Math.max(e.drawn, kept?.drawn ?? 0), of, ...(e.error ? { error: e.error } : {}) }
   }
   const movers = clips.filter(moves)
   // How full a shot's thumbnail is (0 dim, 1 lit: Brian 2026-12-14, "the icons
@@ -450,6 +495,15 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   if (stage.current.key !== activeKey) stage.current = { key: activeKey, v0: auxVersion }
   const fillOf = (c: DockedClip): { fill: number; state: 'idle' | 'queued' | 'drawing' | 'done' | 'error' } => {
     if (!moves(c)) return { fill: 1, state: 'idle' }
+    if (viaRenderer) {
+      const d = drawnOf(c)
+      const frames = d && d.of > 0 ? Math.min(1, d.drawn / d.of) : 0
+      if (frames >= 1) return { fill: 1, state: 'done' }
+      const j = jobShot(c)
+      if (j?.state === 'failed') return { fill: frames, state: 'error' }
+      if (j && renderOpen(rv?.draw)) return j.state === 'drawing' ? { fill: Math.max(0.06, frames), state: 'drawing' } : { fill: frames, state: 'queued' }
+      return { fill: frames, state: 'idle' }
+    }
     const k = keyOf(nodeId, c)
     const e = engines[k]
     if (!e) return { fill: 0, state: 'idle' }
@@ -465,7 +519,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     return { fill: frames, state: e.drawAll ? 'queued' : 'idle' }
   }
   const readyCount = movers.filter(c => { const d = drawnOf(c); return !!d && d.of > 0 && d.drawn >= d.of }).length
-  const drawingAll = movers.some(c => engines[keyOf(nodeId, c)]?.drawAll && !(engines[keyOf(nodeId, c)]?.error))
+  const drawingAll = viaRenderer ? renderOpen(rv?.draw) : movers.some(c => engines[keyOf(nodeId, c)]?.drawAll && !(engines[keyOf(nodeId, c)]?.error))
 
   // ── Lent to the connector while the mixer is open (utils/lookMix) ──
 
@@ -573,7 +627,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     })
   }
   // (Here, after everything the connector's hands reach for is defined.)
-  const handsNow = () => ({ runBake, clips, bake, selected, i, playing, faceNow, goTo, frameTo, setRange, setFlag,
+  const handsNow = () => ({ runBake, clips, bake, rv, renderLine, selected, i, playing, faceNow, goTo, frameTo, setRange, setFlag,
     viewNow: { b: showB, lookB, wipe: wipeOn, wipeAt: wipe, mask: maskOn, zoom, frame: at, in: range?.a ?? null, out: range?.b ?? null, loop, neighbours: nb, playSelection: selPlay, flag: (clip && flagOf(clip)) || null } as MixView })
   const hands = useRef(handsNow())
   hands.current = handsNow()
@@ -581,12 +635,16 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     mixerHands.set(nodeId, {
       bake: (keys, film) => {
         const h = hands.current
-        if (h.bake && !/made/.test(h.bake.text)) return false
+        if ((h.bake && !/made/.test(h.bake.text)) || renderOpen(h.rv?.bake)) return false
         void h.runBake(keys ? h.clips.filter(c => keys.includes(c.key)) : h.clips, !!film)
         return true
       },
-      stop: () => { bakeStop.current = true; setBake(b => (b ? { ...b, stop: true } : b)) },
-      bakeState: () => { const b = hands.current.bake; return b ? { text: b.text, running: !/made/.test(b.text) } : null },
+      stop: () => { if (renderOpen(hands.current.rv?.bake)) void stopRender(nodeId, 'bake'); bakeStop.current = true; setBake(b => (b ? { ...b, stop: true } : b)) },
+      bakeState: () => {
+        const h = hands.current
+        if (h.rv?.bake && !h.bake) return { text: h.renderLine || h.rv.bake.note || h.rv.bake.state, running: renderOpen(h.rv.bake) }
+        return h.bake ? { text: h.bake.text, running: !/made/.test(h.bake.text) } : null
+      },
       show: (key, select) => {
         const h = hands.current
         const k = h.clips.findIndex(c => c.key === key)
@@ -674,9 +732,9 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
         <header style={{ gridColumn: '1 / 3', display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', height: 43, boxSizing: 'border-box', borderBottom: `1px solid ${C.line}`, background: C.panel }}>
           <b style={{ fontSize: 14 }}>Look mixer</b>
           <span style={{ color: C.dim }}>{clips.length} shot{clips.length === 1 ? '' : 's'} · {styles.length} look{styles.length === 1 ? '' : 's'}</span>
-          <span data-look-mixer-status style={{ marginLeft: 12, color: C.warn, fontSize: 12, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{bake?.text ?? ''}</span>
-          {bake && !/made/.test(bake.text)
-            ? <button data-look-mixer-stop style={btn} onClick={() => { bakeStop.current = true; setBake(b => (b ? { ...b, stop: true } : b)) }}>Stop</button>
+          <span data-look-mixer-status style={{ marginLeft: 12, color: C.warn, fontSize: 12, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{bake?.text ?? renderLine}</span>
+          {(bake && !/made/.test(bake.text)) || renderOpen(rv?.bake)
+            ? <button data-look-mixer-stop style={btn} onClick={() => { if (renderOpen(rv?.bake)) void stopRender(nodeId, 'bake'); bakeStop.current = true; setBake(b => (b ? { ...b, stop: true } : b)) }}>Stop</button>
             : <>
                 <button data-look-mixer-bake="selected" style={btn} title="Make the selected shots at full size, as a new deck below the mixer"
                   onClick={() => void runBake(clips.filter(c => selected.has(c.key)))}>Bake selected ({selected.size})</button>
@@ -827,7 +885,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
               title="Draw every frame of the selected shots through their looks, in the background, so they play smoothly"
               onClick={() => drawShots(clips.filter(c => selected.has(c.key)), !m?.drawAll)}>{m && m.drawn >= len ? 'Drawn' : 'Draw'}</button>
             <button data-look-mixer-draw-all style={lit(drawingAll || (movers.length > 0 && readyCount >= movers.length))} disabled={!movers.length}
-              title={`Draw every shot through its look ahead of time, one after another, so each plays at once and its mixing dials are live. A shot takes many minutes the first time; what is drawn is kept. ${readyCount} of ${movers.length} shots are ready. Click again to stop`}
+              title={`Draw every shot through its look ahead of time, so each plays at once and its mixing dials are live. ${viaRenderer ? 'The drawing is done by a renderer of its own, two shots at a time: VidBars can be closed meanwhile, a stuck shot is set aside and tried again, and it goes on from where it stopped. ' : ''}A shot takes many minutes the first time; what is drawn is kept. ${readyCount} of ${movers.length} shots are ready. Click again to stop`}
               onClick={() => drawShots(clips, !drawingAll)}>{readyCount >= movers.length && movers.length ? 'All drawn' : drawingAll ? `Drawing ${readyCount}/${movers.length}` : `Draw all shots ${readyCount}/${movers.length}`}</button>
             <span style={{ color: C.dim, fontSize: 12 }}>{i + 1} / {clips.length}</span>
           </div>

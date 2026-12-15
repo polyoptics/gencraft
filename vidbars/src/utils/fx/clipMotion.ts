@@ -28,6 +28,7 @@ import { forgetImage, runChain, warmChain, type ChainItem } from './chain'
 import { clipChunkError, setClipChunk, stripNeedsAux } from './aiEffects'
 import { clipChunks, openClip, type ClipChunkPlan, type OpenClip } from './clipSource'
 import { clipLane, clipLaneWaiting } from './clipRun'
+import { diskFileUrl } from '../diskUrl'
 
 /** The long edge a played frame is composited at. */
 export const MOTION_SIDE = 960
@@ -89,7 +90,7 @@ type Source = Extract<ChainItem, { kind: 'source' }>
 // Kept as JPEG data urls (blobs read back from storage are not readable in
 // this runtime: CLAUDE.md invariant 6). ──
 const DISK_AFTER = 4
-const hashOf = (t: string): string => {
+export const hashOf = (t: string): string => {
   let a = 0xdeadbeef ^ t.length, b = 0x41c6ce57 ^ t.length
   for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677) }
   a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
@@ -137,6 +138,21 @@ async function diskWrite(key: string, sigHash: string, frames: [number, string][
   await new Promise<void>(res => { tx.oncomplete = () => res(); tx.onerror = () => res(); tx.onabort = () => res() })
 }
 
+// ── Frames the standalone renderer keeps as files (electron/lookRender.cjs): the look mixer's shots are drawn
+// by a program of its own, which goes on with VidBars closed, into a folder per shot and look. An engine takes
+// them in as drawn, like its own frames on disk, and reads each when it is shown. ──
+/** The file of frame `f` in a renderer's folder. */
+const renderFile = (dir: string, f: number): string => `${dir}${dir.includes('\\') ? '\\' : '/'}${String(f).padStart(6, '0')}.jpg`
+async function renderFrames(key: string, sigHash: string): Promise<{ dir: string; frames: number[] } | null> {
+  const ask = window.vidbarsDesktop?.lookRenderFrames
+  if (!ask || !key.startsWith('mix:') || key.includes('~')) return null
+  try { return await ask(key, sigHash) } catch { return null }
+}
+/** Whether the renderer is drawing this shot with this look (utils/lookMix says): the engine then waits for
+ *  its frames instead of drawing the shot a second time beside it. */
+let rendererHas: (key: string, sigHash: string) => boolean = () => false
+export function setRendererHas(fn: (key: string, sigHash: string) => boolean): void { rendererHas = fn }
+
 interface Engine {
   key: string
   items: ChainItem[]
@@ -145,7 +161,7 @@ interface Engine {
   clip: OpenClip | null
   opening: Promise<void> | null
   /** frame → its drawn picture and the strip it was drawn with. */
-  frames: Map<number, { sig: string; blob: Blob | null; url?: string }>
+  frames: Map<number, { sig: string; blob: Blob | null; url?: string; file?: string }>
   /** The strip whose frames on disk have been looked up (and the look-up). */
   diskSig: string
   diskLook: Promise<void> | null
@@ -269,10 +285,12 @@ function fromDisk(e: Engine): Promise<void> {
   if (e.diskSig === e.sig && e.diskLook) return e.diskLook
   const sig = e.sig
   e.diskSig = sig
-  e.diskLook = diskFrames(e.key, hashOf(sig)).then(fs => {
-    if (engines.get(e.key) !== e || e.sig !== sig || !fs.length) return
+  e.diskLook = Promise.all([diskFrames(e.key, hashOf(sig)), renderFrames(e.key, hashOf(sig))]).then(([fs, kept]) => {
+    if (engines.get(e.key) !== e || e.sig !== sig || (!fs.length && !kept?.frames.length)) return
     for (const f of fs) if (e.frames.get(f)?.sig !== sig) e.frames.set(f, { sig, blob: null })
-    e.diskWrote = sig
+    // The renderer's files: also over a frame this engine drew itself, which is only kept for the session.
+    for (const f of kept?.frames ?? []) { const x = e.frames.get(f); if (x?.sig !== sig || (!x.blob && !x.file)) e.frames.set(f, { sig, blob: null, file: renderFile(kept!.dir, f) }) }
+    if (fs.length) e.diskWrote = sig
     patch(e.key, { drawn: countDrawn(e) })
     const v = view(e.key)
     if (v?.engaged) void show(e, v.frame)
@@ -378,7 +396,7 @@ async function show(e: Engine, frame: number): Promise<void> {
     else {
       // A frame kept on disk from before a reload.
       const ck = `${e.key}|${f.sig.length}|${hashOf(f.sig)}|${frame}`
-      let url = f.url ?? readBack.get(ck) ?? null
+      let url = f.url ?? (f.file ? diskFileUrl(f.file) : null) ?? readBack.get(ck) ?? null
       if (!url) {
         url = await diskRead(e.key, hashOf(f.sig), frame)
         // Kept in memory for a while: scrubbing back and forth reads a frame once.
@@ -421,6 +439,14 @@ function nextToDraw(e: Engine): number | null {
   return null
 }
 
+/** Look again at what is on disk for an engine's strip (the renderer has drawn more of it). */
+export function motionRescan(key: string): void {
+  const e = engines.get(key)
+  if (!e) return
+  e.diskSig = ''
+  void fromDisk(e).then(() => { if (engines.get(key) === e) wake(e) })
+}
+
 /** Start the drawer if there is drawing to do. */
 function wake(e: Engine) {
   if (e.drawing) return
@@ -440,6 +466,8 @@ async function drawLoop(e: Engine): Promise<void> {
     if (e.gen !== gen || engines.get(e.key) !== e || !e.clip) return
     const f = nextToDraw(e)
     if (f === null) { patch(e.key, { note: undefined }); return }
+    // The renderer is drawing this shot with this look: its frames are taken in as they land (motionRescan).
+    if (rendererHas(e.key, hashOf(e.sig))) { patch(e.key, { note: 'Being drawn by the renderer' }); return }
     const chunk = clipChunks(e.clip.first, e.clip.end, e.clip.n).find(c => f >= c.start && f < c.start + c.count)
     if (!chunk) return
     // The slow part first, off the clip lane: the drawing tools draw the chunk

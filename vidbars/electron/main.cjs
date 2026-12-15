@@ -448,6 +448,32 @@ function registerBridge() {
     try { return { path: await require('./cutMovie.cjs').close(id, file) } } catch (err) { return { error: String(err.message || err) } }
   })
 
+  // The standalone look renderer (lookRender.cjs): a program of its own that draws the look mixer's shots, and
+  // bakes them, from disk. The window only hands it a job, reads how it stands and reads the frames it keeps;
+  // closing VidBars does not stop it.
+  const lookStore = () => require('./lookRenderStore.cjs')
+  ipcMain.handle('vb:look-render-start', (e, job) => {
+    if (!fromApp(e)) return { error: 'Not allowed' }
+    const clean = lookStore().cleanJob(job)
+    if (!clean) return { error: 'Not a job the renderer can read' }
+    try { return lookStore().start(clean, process.execPath) } catch (err) { return { error: String(err.message || err) } }
+  })
+  ipcMain.handle('vb:look-render-stop', (e, id) => fromApp(e) && lookStore().stop(id))
+  ipcMain.handle('vb:look-render-state', (e, nodeId, list) => {
+    if (!fromApp(e) || typeof nodeId !== 'string') return null
+    try { return { ...lookStore().status(nodeId), drawn: lookStore().drawn(list) } } catch { return null }
+  })
+  ipcMain.handle('vb:look-render-frames', (e, engine, look) => {
+    if (!fromApp(e)) return null
+    try { const f = lookStore().frames(engine, look); return { dir: f.dir, frames: f.frames } } catch { return null }
+  })
+  ipcMain.handle('vb:look-render-first', (e, id, key) => fromApp(e) && lookStore().first(id, key))
+  ipcMain.handle('vb:look-render-collected', (e, id) => fromApp(e) && lookStore().collected(id))
+  ipcMain.handle('vb:look-render-resume', (e) => {
+    if (!fromApp(e)) return { error: 'Not allowed' }
+    try { return lookStore().openJobs().length ? lookStore().launch(process.execPath) : { started: false } } catch (err) { return { error: String(err.message || err) } }
+  })
+
   // The Film Look panel: the look mixer's server. The page only ever asks
   // for it to be up; the program and its folder are fixed in filmMixer.cjs.
   ipcMain.handle('vb:mixer-status', (e) => (fromApp(e) ? require('./filmMixer.cjs').status() : null))
@@ -754,6 +780,8 @@ app.whenReady().then(async () => {
     return
   }
   createWindow()
+  // A render the computer was switched off under is taken up again (it goes on from the frames it had).
+  try { const ls = require('./lookRenderStore.cjs'); if (ls.openJobs().length) ls.launch(process.execPath) } catch (err) { console.warn('[vidbars] look render not resumed:', err.message) }
 })
 
 app.on('window-all-closed', () => app.quit())

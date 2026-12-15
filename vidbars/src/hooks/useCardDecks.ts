@@ -50,6 +50,9 @@ const TOUCH_TOLERANCE = 16 // canvas units — slightly > DEFAULT_GAP (12)
 // on, charts and the 3D set all judge a card by this one strip. It was 38
 // (the strip's own canvas size) for everything but decks.
 const TOUCH_HEADER = 20 / CARD_FLOOR_ZOOM + 2
+/** How far above its drawn top a card still touches what is over it: set a card down farther below than this
+ *  and it is on its own. */
+export const CARD_TOUCH_REACH = TOUCH_HEADER + TOUCH_TOLERANCE
 const headerExtendCanvasAt = (zoom: number) => (Math.max(NLE_HEADER_CANVAS_H * zoom, 20) + 2 * zoom) / zoom
 
 /** The zoom the slack below is measured at. It was the farthest zoom; the

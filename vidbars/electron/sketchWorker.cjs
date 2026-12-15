@@ -23,14 +23,17 @@ const readline = require('readline')
 const { spawn, execFile } = require('child_process')
 
 const POKT = process.env.VIDBARS_SKETCHLOOK || 'D:\\Data\\AI\\ClaudeCode\\fcx24Poktnife'
-const PYTHON = path.join(POKT, '.audio-venv', 'Scripts', 'python.exe')
+const WIN = process.platform === 'win32'
+const venvPython = venv => (WIN ? path.join(venv, 'Scripts', 'python.exe') : path.join(venv, 'bin', 'python'))
+const PYTHON = venvPython(path.join(POKT, '.audio-venv'))
 const SKETCH = path.join(POKT, 'sketchLook')
-const SERVER = path.join(__dirname, 'sketch_server.py')
+// (VIDBARS_SKETCH_SERVER: a stand-in for the drawing tools, for testing the renderer where they are not installed.)
+const SERVER = process.env.VIDBARS_SKETCH_SERVER || path.join(__dirname, 'sketch_server.py')
 // SAM 3 lives in its own venv (it needs a newer torch / transformers than
 // the film's tools): a second worker, used for finding things when present.
-const SAM3_PYTHON = process.env.VIDBARS_SAM3_PYTHON || path.join(path.dirname(POKT), '.sam3-venv', 'Scripts', 'python.exe')
+const SAM3_PYTHON = process.env.VIDBARS_SAM3_PYTHON || venvPython(path.join(path.dirname(POKT), '.sam3-venv'))
 const SAM3_SERVER = path.join(__dirname, 'sam3_server.py')
-const HOME = path.join(os.tmpdir(), 'vidbars-sketch')
+const HOME = process.env.VIDBARS_SKETCH_HOME || path.join(os.tmpdir(), 'vidbars-sketch')
 const OPS = new Set(['depth', 'segment', 'lines', 'formhatch', 'bghatch', 'look'])
 // The looks that draw on the subject (and so need what Segment finds); the
 // background ones use it only when a Segment card names something.
@@ -50,11 +53,12 @@ const toDataUrl = f => 'data:image/png;base64,' + fs.readFileSync(f).toString('b
 /** A long-running Python worker (one JSON request per line, one reply per
  *  line), started on first use and again after it stops. */
 function worker(label, python, args, env = {}) {
-  let proc = null, ready = null, nextId = 1, tail = ''
+  let proc = null, ready = null, nextId = 1, tail = '', failStart = null
   const waiting = new Map()
   const start = () => {
     if (ready) return ready
     ready = new Promise((resolve, reject) => {
+      failStart = reject
       proc = spawn(python, ['-u', ...args], {
         cwd: HOME, windowsHide: true,
         env: { ...process.env, PYTHONIOENCODING: 'utf-8', HF_HUB_DISABLE_TELEMETRY: '1', HF_HUB_DISABLE_SYMLINKS_WARNING: '1', ...env },
@@ -91,22 +95,69 @@ function worker(label, python, args, env = {}) {
     },
     tail: () => tail,
     stop() { if (proc) { proc.removeAllListeners('exit'); proc.kill(); proc = null; ready = null } },
+    /** End it NOW, whatever it is doing (a drawing that is stuck), with everything it started: whoever waits on it
+     *  is told `why`, and the next ask starts a fresh one. */
+    kill(why) {
+      const p = proc
+      if (!p) return
+      p.removeAllListeners('exit')
+      p.removeAllListeners('error')
+      proc = null
+      ready = null
+      try { failStart?.(new Error(why)) } catch { /* already started */ }
+      for (const w of waiting.values()) w({ error: why, log: tail, stuck: true })
+      waiting.clear()
+      if (WIN) { try { execFile('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true }, () => {}) } catch { /* gone */ } }
+      try { p.kill('SIGKILL') } catch { /* gone */ }
+    },
+    busy: () => waiting.size > 0,
   }
 }
 
-const sketch = worker('sketch worker', PYTHON, [SERVER, SKETCH, path.join(HOME, 'cache')])
 const sam3 = worker('SAM 3 worker', SAM3_PYTHON, [SAM3_SERVER, path.join(HOME, 'cache'), SKETCH])
-// Three of the same worker, so that nothing quick waits behind something slow:
-//   sketch  draws clips (a chunk of a shot is minutes of drawing),
-//   live    draws single pictures (a still, a frame picked to look at: seconds),
-//   reader  only READS what is already drawn (VIDBARS_PEEK): every ask goes to
-//           it first, and comes back at once when the drawing is kept.
-// Before, all three were one line: a dial moved on a drawn shot waited for
-// whatever shot was being drawn ahead to finish its step.
-const live = worker('sketch worker (pictures)', PYTHON, [SERVER, SKETCH, path.join(HOME, 'cache')])
-const reader = worker('sketch reader', PYTHON, [SERVER, SKETCH, path.join(HOME, 'cache')], { VIDBARS_PEEK: '1' })
-let queue = Promise.resolve()
-let liveQueue = Promise.resolve()
+/** A set of drawing workers with lines of their own. Three of the same worker, so that nothing quick waits behind
+ *  something slow:
+ *    sketch  draws clips (a chunk of a shot is minutes of drawing),
+ *    live    draws single pictures (a still, a frame picked to look at: seconds),
+ *    reader  only READS what is already drawn (VIDBARS_PEEK): every ask goes to
+ *            it first, and comes back at once when the drawing is kept.
+ *  Before, all three were one line: a dial moved on a drawn shot waited for
+ *  whatever shot was being drawn ahead to finish its step.
+ *  The app has one set. The standalone renderer (lookRender.cjs) makes one per shot it draws at a time, so two
+ *  shots are drawn side by side and one that is stuck is ended without touching the other. SAM 3 is one worker
+ *  for all of them. */
+function makeSet(tag = '') {
+  const cacheDir = path.join(HOME, 'cache')
+  const set = {
+    sketch: worker(`sketch worker${tag}`, PYTHON, [SERVER, SKETCH, cacheDir]),
+    live: worker(`sketch worker (pictures)${tag}`, PYTHON, [SERVER, SKETCH, cacheDir]),
+    reader: worker(`sketch reader${tag}`, PYTHON, [SERVER, SKETCH, cacheDir], { VIDBARS_PEEK: '1' }),
+    queue: Promise.resolve(),
+    liveQueue: Promise.resolve(),
+    /** A drawing ended on purpose is an error, never a quiet fall back to another way of finding things. */
+    strict: false,
+  }
+  set.run = job => run(job, set)
+  set.stop = () => { set.sketch.stop(); set.live.stop(); set.reader.stop() }
+  /** End whatever this set is drawing (and SAM 3, which it may be waiting on). */
+  set.kill = why => {
+    set.sketch.kill(why)
+    set.live.kill(why)
+    // SAM 3 only when this set is the one in it: another set's shot may be waiting its turn there, and is told.
+    const sam = set.inSam3 > 0
+    if (sam) sam3.kill(why)
+    return { sam3: sam }
+  }
+  set.inSam3 = 0
+  return set
+}
+const app = makeSet()
+
+/** The folder a job's drawings are kept in as they are made (a stuck drawing stops writing there). */
+function jobCacheDir(job) {
+  if (!job || !job.clip) return null
+  return path.join(HOME, 'cache', crypto.createHash('sha1').update(`clip|${job.clip.id}|${job.clip.start}|${job.clip.count}`).digest('hex').slice(0, 20))
+}
 
 // ------------------------------------------------------------------ clips
 // A video card's frames, for a Run over the whole clip: read out of the
@@ -119,9 +170,10 @@ const CHUNK = 120
 const FFMPEG_DIR = 'C:\\Users\\User\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.0.2-full_build\\bin'
 /** ffmpeg / ffprobe: FFMPEG's folder, else on PATH, else the winget copy the film's scripts use. */
 function bin(name) {
-  if (process.env.FFMPEG) return path.join(path.dirname(process.env.FFMPEG), name + '.exe')
+  const exe = WIN ? name + '.exe' : name
+  if (process.env.FFMPEG) return path.join(path.dirname(process.env.FFMPEG), exe)
   for (const d of (process.env.PATH || '').split(path.delimiter)) {
-    const f = path.join(d, name + '.exe')
+    const f = path.join(d, exe)
     if (d && fs.existsSync(f)) return f
   }
   return path.join(FFMPEG_DIR, name + '.exe')
@@ -257,23 +309,23 @@ function frameFiles(frames) {
  *   lines / formhatch / bghatch  { frames: [{ layer: dataUrl }], colors }
  *   or { error }.
  */
-async function run(job) {
+async function run(job, set = app) {
   // What is kept comes back at once, whatever is being drawn.
-  const hit = await runNow(job, reader).catch(() => null)
+  const hit = await runNow(job, set.reader, set).catch(() => null)
   if (hit && !hit.error) return hit
   if (job.peekOnly) return { miss: true }
   if (job.clip) {
-    const p = queue.then(() => runNow(job, sketch))
-    queue = p.catch(() => {})
+    const p = set.queue.then(() => runNow(job, set.sketch, set))
+    set.queue = p.catch(() => {})
     return p
   }
-  const p = liveQueue.then(() => runNow(job, live))
-  liveQueue = p.catch(() => {})
+  const p = set.liveQueue.then(() => runNow(job, set.live, set))
+  set.liveQueue = p.catch(() => {})
   return p
 }
 
-async function runNow({ op, look, frames, clip, objects, side, dials, engine, whole, scale }, sketch) {
-  const peek = sketch === reader
+async function runNow({ op, look, frames, clip, objects, side, dials, engine, whole, scale }, sketch, set) {
+  const peek = sketch === set.reader
   if (!available()) return { error: `sketchLook tools not found at ${POKT}`, log: '' }
   if (!OPS.has(op)) return { error: `unknown op ${op}`, log: '' }
   if (!frames?.length && !clip) return { error: 'no frames', log: '' }
@@ -299,7 +351,9 @@ async function runNow({ op, look, frames, clip, objects, side, dials, engine, wh
       // SAM 3's own worker is not asked when only reading: its masks are read where the drawing kept them.
       if (op === 'segment') return { error: 'not kept' }
     } else if (used === 'sam3') {
-      const r = await sam3.request({ op: 'segment', src: hash, frames: paths, objects })
+      set.inSam3++
+      const r = await sam3.request({ op: 'segment', src: hash, frames: paths, objects }).finally(() => { set.inSam3-- })
+      if (r.error && (r.stuck || set.strict)) return { error: `SAM 3: ${r.error}`, log: r.log || '', stuck: !!r.stuck }
       if (r.error) { used = 'dino'; note = `SAM 3 failed (${r.error}); used Grounding DINO + SAM2\n${r.log || ''}` }
       else if (op === 'segment') {
         // What SAM 3 found, and how big each thing is on screen (the card shows it).
@@ -321,7 +375,7 @@ ${reply.log || ''}`)) {
       await sketch.request({ op: 'free' })
       reply = await sketch.request(job)
     }
-    if (reply.error) return { error: reply.error, log: note + (reply.log || '') }
+    if (reply.error) return { error: reply.error, log: note + (reply.log || ''), ...(reply.stuck ? { stuck: true } : {}) }
     const out = { log: note + (reply.log || ''), seconds: reply.seconds, engine: used }
     if (op === 'depth') out.frames = reply.frames.map(toUrl)
     if (op === 'segment') {
@@ -339,13 +393,11 @@ ${reply.log || ''}`)) {
 }
 
 function stop() {
-  sketch.stop()
-  live.stop()
-  reader.stop()
+  app.stop()
   sam3.stop()
 }
 
-module.exports = { run, available, sam3Available, stop, clipInfo, clipChunk, bakeFrame, bakeEncode, bakeDrop, CHUNK, bin }
+module.exports = { run, available, sam3Available, stop, clipInfo, clipChunk, bakeFrame, bakeEncode, bakeDrop, CHUNK, bin, makeSet, jobCacheDir, HOME, clips }
 
 if (require.main === module) {
   // node electron/sketchWorker.cjs look:cel pic.png ...  runs one of the drawing looks

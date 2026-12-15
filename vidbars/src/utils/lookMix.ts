@@ -13,11 +13,18 @@ import { useBoardsStore, type ProjectGroup } from '../store/boardsStore'
 import { useCanvasStore } from '../store/canvasStore'
 import { useFreeNodeStore, type FreeNodeData } from '../store/freeNodeStore'
 import { useUndoCoordinator } from '../store/undoCoordinator'
-import { cardVisualRect, isHiddenDeckMember } from '../hooks/useCardDecks'
+import { CARD_TOUCH_REACH, cardVisualRect, isHiddenDeckMember } from '../hooks/useCardDecks'
 import type { ChainItem } from './fx/chain'
-import { docked, type DockedClip } from './filmShots'
+import { docked, dockedCards, type DockedClip } from './filmShots'
 import { newStyleCard, setStyleItems, styleOf, tweakedItems, type StyleTweaks } from './styleCard'
-import { motionAttach, motionDrawAll, useClipMotion } from './fx/clipMotion'
+import { create } from 'zustand'
+import { hashOf, motionAttach, motionDrawAll, motionRescan, setRendererHas, useClipMotion } from './fx/clipMotion'
+import { clipFileUrl } from './fx/clipSource'
+import { loadImage } from './fx/chain'
+import { cardFaceSize, createMediaCard } from './cardGrid'
+import { markNew } from './newCards'
+import { diskFileUrl } from './diskUrl'
+import type { LookRenderJob, LookRenderStatus } from '../types/desktop'
 
 export type MixShots = NonNullable<FreeNodeData['lookMix']>['shots']
 
@@ -220,6 +227,8 @@ export function shotItems(nodeId: string, c: DockedClip, styles: ProjectGroup[])
 /** Draw these moving shots' frames ahead through their looks (keys null: all
  *  docked), in the order given, one after another; off stops it. */
 export function drawAhead(nodeId: string, clips: DockedClip[], styles: ProjectGroup[], keys: string[] | null, on: boolean): void {
+  // In the desktop app the shots are drawn by the renderer, a program of its own: this window only asks.
+  if (canRender()) { void renderDraw(nodeId, clips, styles, keys, on); return }
   // All of them: remembered on the tool, so it is taken up again after the
   // app reloads (what the drawing tool drew is kept on disk; the frames it
   // was put together into are not).
@@ -254,6 +263,7 @@ export function shotSeconds(c: DockedClip): number | null {
 /** Take up drawing ahead where a reload left it, and keep it going as shots
  *  are docked: every Film Look tool that was asked to draw all its shots. */
 function resumeDrawAhead(): void {
+  if (canRender()) return
   const { groups, boards } = useBoardsStore.getState()
   for (const node of Object.values(useFreeNodeStore.getState().nodes)) {
     if (node.type !== 'filmMixer' || !node.lookMix?.drawAll) continue
@@ -265,3 +275,201 @@ function resumeDrawAhead(): void {
   }
 }
 if (typeof window !== 'undefined') window.setInterval(() => { try { resumeDrawAhead() } catch { /* the stores are not up yet */ } }, 5000)
+
+// ── The standalone renderer (electron/lookRender.cjs). Drawing every shot through its look, and baking, are not
+// this window's work in the desktop app (Brian 2026-12-15: shots that are on disk must not need VidBars open):
+// a program of its own draws them from disk, two at a time, sets a stuck shot aside and tries it again, and
+// goes on from the frames it has after a stop or a restart. Here a job is written for it, and how it stands is
+// read, so the mixer can show it. ──
+
+/** How a Film Look tool's rendering stands. */
+export interface RenderView {
+  /** The renderer is running. */
+  renderer: boolean
+  draw: LookRenderStatus | null
+  bake: LookRenderStatus | null
+  /** Per shot, its frames on disk through the look it wears now. */
+  drawn: Record<string, { drawn: number; of: number }>
+  /** Per moving shot, the look it wears now (hashed). */
+  looks: Record<string, string>
+}
+export const useLookRender = create<{ byNode: Record<string, RenderView> }>(() => ({ byNode: {} }))
+
+/** Whether this window can hand work to the renderer (the desktop app, restarted since it got one). */
+export const canRender = (): boolean => typeof window !== 'undefined' && !!window.vidbarsDesktop?.lookRenderStart && !!window.vidbarsDesktop.lookRenderState
+/** Waiting or being drawn. */
+export const renderOpen = (s: LookRenderStatus | null | undefined): boolean => !!s && (s.state === 'waiting' || s.state === 'running')
+
+const lookOf = (items: ChainItem[]): string => hashOf(JSON.stringify(items))
+
+/** A picture kept inside the project, as the renderer can read it. */
+async function stillForRenderer(url: string): Promise<string | null> {
+  if (url.startsWith('/') || url.startsWith('data:')) return url
+  const img = await loadImage(url)
+  if (!img) return null
+  const c = document.createElement('canvas')
+  c.width = img.naturalWidth; c.height = img.naturalHeight
+  c.getContext('2d')!.drawImage(img, 0, 0)
+  try { return c.toDataURL('image/png') } catch { return null }
+}
+
+/** Hand shots to the renderer (keys null: all docked). `draw`: every frame of the moving shots at the mixer's
+ *  size, for it to play; `bake`: every shot at full size as a movie, and with `film` those joined into one.
+ *  Resolves the job's id, with the shots that have no file on this computer (left out), or why not. */
+export async function startRender(nodeId: string, clips: DockedClip[], styles: ProjectGroup[], keys: string[] | null,
+  mode: 'draw' | 'bake', film = false): Promise<{ id: string; left: string[] } | { error: string }> {
+  const d = window.vidbarsDesktop
+  if (!d?.lookRenderStart) return { error: 'Close VidBars and open it again once, so it can start the renderer.' }
+  const shots: LookRenderJob['shots'] = []
+  const left: string[] = []
+  const all = useFreeNodeStore.getState().nodes[nodeId]?.lookMix?.shots ?? {}
+  for (const c of clips) {
+    if (keys && !keys.includes(c.key)) continue
+    const moving = shotMoves(c)
+    if (mode === 'draw' && !moving) continue
+    const items = shotItems(nodeId, c, styles)
+    const src = items[0] as ShotSource
+    // Frames are kept under the look as THIS window names it, so the mixer finds them.
+    const look = lookOf(items)
+    let source: ShotSource | null = src
+    if (moving) {
+      const file = src.video!.startsWith('/') ? src.video! : await clipFileUrl(src.video!)
+      source = file ? { ...src, video: file } : null
+    } else {
+      const url = await stillForRenderer(src.url)
+      source = url ? { ...src, url } : null
+    }
+    if (!source) { left.push(c.label); continue }
+    shots.push({
+      key: c.key, label: c.label, engine: mixKey(nodeId, c), look, items: [source, ...items.slice(1)],
+      name: `${c.label} ${lookFor(all, styles, c.key)?.name ?? 'look'}`.trim(),
+      ...(moving ? {} : { still: true, hold: c.out }),
+    })
+  }
+  if (!shots.length) return { error: left.length ? 'None of these shots is a file on this computer' : 'No shots to draw' }
+  const r = await d.lookRenderStart({ nodeId, mode, shots, ...(film ? { film: true, filmName: `${styles[0]?.name ?? 'Film look'} film` } : {}) })
+  void pollRender()
+  return r.id ? { id: r.id, left } : { error: r.error ?? 'The renderer did not start' }
+}
+
+/** The shot being looked at is drawn next, when it is still waiting in the tool's open draw job. */
+export function renderFirst(nodeId: string, key: string): void {
+  const j = useLookRender.getState().byNode[nodeId]?.draw
+  if (j && renderOpen(j) && j.shots[key] && (j.shots[key].state === 'waiting' || j.shots[key].state === 'stuck')) void window.vidbarsDesktop?.lookRenderFirst?.(j.id, key)
+}
+
+/** Stop a tool's open draw or bake job. What it drew is kept. */
+export async function stopRender(nodeId: string, mode: 'draw' | 'bake'): Promise<void> {
+  const j = useLookRender.getState().byNode[nodeId]?.[mode]
+  if (j && renderOpen(j)) await window.vidbarsDesktop?.lookRenderStop?.(j.id)
+  void pollRender()
+}
+
+/** Drawing ahead, in the desktop app: a draw job (on), or its stop (off, for all the shots). Shots asked for
+ *  while a job is open join it: what it has not drawn yet stays in line behind them. */
+async function renderDraw(nodeId: string, clips: DockedClip[], styles: ProjectGroup[], keys: string[] | null, on: boolean): Promise<void> {
+  const movers = clips.filter(shotMoves)
+  const whole = !keys || movers.every(c => keys.includes(c.key))
+  if (whole) {
+    const node = useFreeNodeStore.getState().nodes[nodeId]
+    if (node && !!node.lookMix?.drawAll !== on) useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: { ...node.lookMix, shots: node.lookMix?.shots ?? {}, drawAll: on } })
+  }
+  if (!on) { if (whole) await stopRender(nodeId, 'draw'); return }
+  let want = whole ? null : keys
+  const open = useLookRender.getState().byNode[nodeId]?.draw
+  if (want && open && renderOpen(open)) {
+    const rest = Object.entries(open.shots).filter(([k, v]) => v.state !== 'done' && !want!.includes(k)).map(([k]) => k)
+    want = [...want, ...rest]
+  }
+  const order = want ? [...clips].sort((a, b) => want!.indexOf(a.key) - want!.indexOf(b.key)) : clips
+  const r = await startRender(nodeId, order, styles, want, 'draw')
+  if ('error' in r) console.warn('[look render]', r.error)
+}
+
+/** Engines the renderer is drawing for, by the look it draws them with. */
+let rendering = new Map<string, string>()
+setRendererHas((key, look) => rendering.get(key) === look)
+
+/** Per tool: the looks a draw job was last started for (so one that cannot start is not asked for in a loop),
+ *  the looks seen at the last poll (a look still being changed is not drawn yet), when a cut-short job was
+ *  last taken up. */
+const followed = new Map<string, { started: string; seen: string; resumed: number }>()
+let polling = false
+
+/** Read how every Film Look tool's rendering stands, take in what was drawn, and keep a tool that was asked to
+ *  draw all its shots drawn as its looks change. */
+export async function pollRender(): Promise<void> {
+  const d = window.vidbarsDesktop
+  if (!d?.lookRenderState || polling) return
+  polling = true
+  try {
+    const { groups, boards } = useBoardsStore.getState()
+    const now = new Map<string, string>()
+    const views: Record<string, RenderView> = {}
+    for (const node of Object.values(useFreeNodeStore.getState().nodes)) {
+      if (node.type !== 'filmMixer') continue
+      const dk = docked(node, groups, boards)
+      const movers = dk.styles.length ? dk.clips.filter(shotMoves) : []
+      const list = movers.map(c => ({ key: c.key, engine: mixKey(node.id, c), look: lookOf(shotItems(node.id, c, dk.styles)) }))
+      const st = await d.lookRenderState(node.id, list)
+      if (!st) continue
+      const prev = useLookRender.getState().byNode[node.id]
+      const view: RenderView = { ...st, looks: Object.fromEntries(list.map(x => [x.key, x.look])) }
+      views[node.id] = prev && JSON.stringify(prev) === JSON.stringify(view) ? prev : view
+      for (const x of list) {
+        const v = st.draw && renderOpen(st.draw) && !st.draw.interrupted ? st.draw.shots[x.key] : undefined
+        if (v && v.look === x.look && v.state !== 'failed' && v.state !== 'done') { now.set(x.engine, x.look); rendering.set(x.engine, x.look) }
+      }
+      for (const x of list) if (st.drawn[x.key]?.drawn !== prev?.drawn[x.key]?.drawn) motionRescan(x.engine)
+      const f = followed.get(node.id) ?? { started: '', seen: '', resumed: 0 }
+      followed.set(node.id, f)
+      // Cut short (the computer went off, the renderer was ended): taken up again.
+      if ((st.draw?.interrupted || st.bake?.interrupted) && Date.now() - f.resumed > 30_000) { f.resumed = Date.now(); void d.lookRenderResume?.() }
+      // Asked to draw all its shots: a look changed since, or a shot docked, and it is drawn again, once the
+      // change has stood for a poll (a dial being dragged is not a look yet).
+      const sig = JSON.stringify(list)
+      if (node.lookMix?.drawAll && list.length) {
+        const j = st.draw
+        const covered = !!j && j.state !== 'stopped' && list.every(x => j.shots[x.key]?.look === x.look)
+        const onDisk = list.every(x => { const v = st.drawn[x.key]; return !!v && v.of > 0 && v.drawn >= v.of })
+        if (!covered && !onDisk && f.seen === sig && f.started !== sig) {
+          f.started = sig
+          void startRender(node.id, dk.clips, dk.styles, null, 'draw')
+        }
+      }
+      f.seen = sig
+      if (st.bake && (st.bake.state === 'done' || st.bake.state === 'failed') && !st.bake.collected) await collectBake(node.id, st.bake)
+    }
+    rendering = now
+    const cur = useLookRender.getState().byNode
+    const ks = Object.keys(views)
+    if (ks.length !== Object.keys(cur).length || ks.some(k => cur[k] !== views[k])) useLookRender.setState({ byNode: views })
+  } catch { /* the stores are not up yet, or the desktop is restarting */ } finally {
+    polling = false
+  }
+}
+
+/** A finished bake's shots as one deck below the mixer, in the deck's order, with the film (when one was
+ *  joined) as the card after them. Once: also when the bake ended while VidBars was closed. */
+async function collectBake(nodeId: string, bake: LookRenderStatus): Promise<void> {
+  const d = window.vidbarsDesktop
+  const made = Object.values(bake.shots).filter(v => v.state === 'done' && v.out).map(v => ({ url: diskFileUrl(v.out!), video: !!v.video, label: v.label }))
+  if (bake.film?.state === 'done' && bake.film.path) made.push({ url: diskFileUrl(bake.film.path), video: true, label: bake.film.path.replace(/^.*[\\/]/, '').replace(/ \d{8}-\d{6}.*$/, '') })
+  if (!(await d?.lookRenderCollected?.(bake.id))) return
+  const node = useFreeNodeStore.getState().nodes[nodeId]
+  if (!made.length || !node) return
+  const size = cardFaceSize()
+  const perRow = 8
+  // Below the mixer and whatever is docked to it, clear of a card's whole touching reach and half a card more:
+  // set down touching, the new cards would join the deck and be shots of the mixer themselves.
+  const bs = useBoardsStore.getState()
+  const zoom = useCanvasStore.getState().zoom
+  const bottoms = dockedCards(node, bs.groups, bs.boards).map(g => cardVisualRect(g, bs.boards, zoom)?.rect.bottom ?? -Infinity)
+  const x0 = node.x + size.w / 2, y0 = Math.max(node.y + node.height, ...bottoms) + CARD_TOUCH_REACH + size.h
+  checkpoint()
+  markNew(made.map((r, k) => createMediaCard(
+    { cx: x0 + (k % perRow) * size.w, cy: y0 + Math.floor(k / perRow) * size.h },
+    [{ media: { url: r.url, type: r.video ? 'video' : 'image', originalName: r.label }, label: r.label }])))
+}
+
+if (typeof window !== 'undefined') window.setInterval(() => { void pollRender() }, 2000)
