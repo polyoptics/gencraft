@@ -115,8 +115,11 @@ export async function clipFileUrl(url: string): Promise<string | null> {
 
 /** The part of the file a trimmed clip plays. */
 function span(ref: ClipRef, n: number, fps: number): { first: number; end: number } {
-  const first = ref.clipIn ? Math.max(0, Math.min(n - 1, Math.floor(ref.clipIn * fps))) : 0
-  const end = ref.clipOut ? Math.max(first + 1, Math.min(n, Math.ceil(ref.clipOut * fps))) : n
+  // To the nearest frame: a cut is kept in seconds, and 854 frames in comes
+  // back as 853.999. Rounded down, the shot opened on the last frame of the
+  // shot before it.
+  const first = ref.clipIn ? Math.max(0, Math.min(n - 1, Math.round(ref.clipIn * fps))) : 0
+  const end = ref.clipOut ? Math.max(first + 1, Math.min(n, Math.round(ref.clipOut * fps))) : n
   return { first, end }
 }
 

@@ -347,6 +347,7 @@ def objects_of(req):
 
 # matte_auto.py's detector settings and models, so a mask here is found as the film's were
 MIN_SCORE, TEXT_SCORE, MIN_AREA, SAME_BOX = 0.35, 0.25, 0.002, 0.6
+FIND_EVERY = 10  # matte_auto.py --every
 
 
 @functools.lru_cache(maxsize=1)
@@ -368,55 +369,98 @@ def iou(a, b):
 
 
 def find_instances(root, clip, objs):
-    """Every match of every phrase, each its own matte: Grounding DINO on the first frame keeps ALL its boxes above
-    the score (matte_auto.py keeps the best one per object), SAM2 tracks each through the clip from its box. Writes
-    clips/<clip>_matte/<name>/ per instance (name, or name_1, name_2 ... left to right when there are several) and
-    figure/ (all of them), cleaned with matte_auto.py's fill_small_holes; nothing found leaves no matte folder."""
+    """Every match of every phrase, each its own matte: Grounding DINO looks on a frame every FIND_EVERY and keeps ALL
+    its boxes above the score (matte_auto.py: the same frames, the best box per object), SAM2 tracks each through the
+    clip, both ways. The tracks start on the surest of the frames that agree on how many there are, so neither a
+    subject who comes in late nor a stray frame of the shot before decides it; whoever is seen on two looks or more
+    and is in no track yet gets one of their own. Writes clips/<clip>_matte/<name>/ per instance (name, or name_1,
+    name_2 ... left to right when there are several) and figure/ (all of them), cleaned with matte_auto.py's
+    fill_small_holes; nothing found leaves no matte folder."""
     import torch
     from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
     from sam2.sam2_video_predictor import SAM2VideoPredictor
     d = os.path.join(root, "clips", clip)
     frames = sorted(os.listdir(d))
-    first = cv2.imread(os.path.join(d, frames[0]))
-    H, W = first.shape[:2]
+    n = len(frames)
+    H, W = cv2.imread(os.path.join(d, frames[0])).shape[:2]
+    keys = sorted(set(range(0, n, FIND_EVERY)) | {n - 1})
     proc = AutoProcessor.from_pretrained("IDEA-Research/grounding-dino-base")
     det = AutoModelForZeroShotObjectDetection.from_pretrained("IDEA-Research/grounding-dino-base").to("cuda").eval()
     text = ". ".join(p for ps in objs.values() for p in ps) + "."
-    inp = proc(images=cv2.cvtColor(first, cv2.COLOR_BGR2RGB), text=text, return_tensors="pt").to("cuda")
-    with torch.inference_mode():
-        res = proc.post_process_grounded_object_detection(det(**inp), inp.input_ids, box_threshold=MIN_SCORE,
-                                                         text_threshold=TEXT_SCORE, target_sizes=[(H, W)])[0]
-    found = {o: [] for o in objs}
-    for box, score, lab in zip(res["boxes"].tolist(), res["scores"].tolist(), res["labels"]):
-        for o, ps in objs.items():
-            if any(p in lab for p in ps) and (box[2] - box[0]) * (box[3] - box[1]) >= MIN_AREA * W * H:
-                found[o].append((float(score), [float(v) for v in box]))
-                break
-    inst = []  # (name, box)
-    for o, hits in found.items():
-        kept = []
-        for s, b in sorted(hits, reverse=True):  # one box per thing: a lower box over a kept one is the same thing
-            if all(iou(b, k) < SAME_BOX for k in kept):
-                kept.append(b)
-        kept.sort(key=lambda b: b[0] + b[2])
-        inst += [(o if len(kept) == 1 else "%s_%d" % (o, i + 1), b) for i, b in enumerate(kept)]
+    seen = {}  # key frame -> [(object, score, box)]
+    for fi in keys:
+        rgb = cv2.cvtColor(cv2.imread(os.path.join(d, frames[fi])), cv2.COLOR_BGR2RGB)
+        inp = proc(images=rgb, text=text, return_tensors="pt").to("cuda")
+        with torch.inference_mode():
+            res = proc.post_process_grounded_object_detection(det(**inp), inp.input_ids, box_threshold=MIN_SCORE,
+                                                             text_threshold=TEXT_SCORE, target_sizes=[(H, W)])[0]
+        found = {o: [] for o in objs}
+        for box, score, lab in zip(res["boxes"].tolist(), res["scores"].tolist(), res["labels"]):
+            for o, ps in objs.items():
+                if any(p in lab for p in ps) and (box[2] - box[0]) * (box[3] - box[1]) >= MIN_AREA * W * H:
+                    found[o].append((float(score), [float(v) for v in box]))
+                    break
+        for o, hits in found.items():
+            kept = []
+            for sc, b in sorted(hits, reverse=True):  # one box per thing: a lower box over a kept one is the same thing
+                if all(iou(b, k) < SAME_BOX for _, k in kept):
+                    kept.append((sc, b))
+            if kept:
+                seen.setdefault(fi, []).extend((o, sc, b) for sc, b in kept)
+    del det
     mdir = os.path.join(root, "clips", clip + "_matte")
     shutil.rmtree(mdir, ignore_errors=True)
-    if not inst:
+    if len(seen) < min(2, n):  # matte_auto.py's rule: on one look only is not really there
         return []
     jpg = os.path.join(root, "clips", clip + "_jpg")
     os.makedirs(jpg, exist_ok=True)
     for i, f in enumerate(frames):
         cv2.imwrite(os.path.join(jpg, "%05d.jpg" % i), cv2.imread(os.path.join(d, f)), [cv2.IMWRITE_JPEG_QUALITY, 97])
     predictor = SAM2VideoPredictor.from_pretrained("facebook/sam2.1-hiera-base-plus")
-    masks = {n: {} for n, _ in inst}
-    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-        state = predictor.init_state(video_path=jpg)
-        for oi, (_, b) in enumerate(inst, start=1):
-            predictor.add_new_points_or_box(inference_state=state, frame_idx=0, obj_id=oi, box=np.array(b, np.float32))
-        for fi, ids, logits in predictor.propagate_in_video(state):
-            for k, oid in enumerate(ids):
-                masks[inst[oid - 1][0]][fi] = (logits[k] > 0.0).float().cpu().numpy()[0]
+
+    def track(at, boxes):
+        """Each box on frame `at`, followed to both ends: [{frame: mask}]."""
+        out = [{} for _ in boxes]
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+            state = predictor.init_state(video_path=jpg)
+            for oi, b in enumerate(boxes, start=1):
+                predictor.add_new_points_or_box(inference_state=state, frame_idx=at, obj_id=oi, box=np.array(b, np.float32))
+            for back in ((False, True) if at else (False,)):
+                for fi, ids, logits in predictor.propagate_in_video(state, reverse=back):
+                    for k, oid in enumerate(ids):
+                        out[oid - 1].setdefault(fi, (logits[k] > 0.0).float().cpu().numpy()[0] > 0)
+        return out
+
+    def tracked(fi, b, tracks):
+        """Is the box on frame fi something a track already follows?"""
+        x0, y0, x1, y1 = [int(round(v)) for v in b]
+        for _, _, t in tracks:
+            m = t.get(fi)
+            if m is None or not m.any():
+                continue
+            ys, xs = np.where(m)
+            if iou(b, (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)) >= 0.3 or m[y0:y1, x0:x1].mean() >= 0.3:
+                return True
+        return False
+
+    counts = [len(v) for v in seen.values()]
+    usual = max(set(counts), key=lambda c: (counts.count(c), c))
+    at = max((fi for fi in seen if len(seen[fi]) == usual), key=lambda fi: sum(sc for _, sc, _ in seen[fi]))
+    tracks = [(o, b[0] + b[2], t) for (o, _, b), t in zip(seen[at], track(at, [b for _, _, b in seen[at]]))]
+    for _ in range(4):
+        new = {fi: [h for h in hits if not tracked(fi, h[2], tracks)] for fi, hits in seen.items()}
+        new = {fi: hits for fi, hits in new.items() if hits}
+        if len(new) < 2:
+            break
+        at = max(new, key=lambda fi: sum(sc for _, sc, _ in new[fi]))
+        tracks += [(o, b[0] + b[2], t) for (o, _, b), t in zip(new[at], track(at, [b for _, _, b in new[at]]))]
+    inst, masks = [], {}
+    for o in objs:
+        mine = sorted((t for t in tracks if t[0] == o), key=lambda t: t[1])
+        for i, (_, _, t) in enumerate(mine):
+            name = o if len(mine) == 1 else "%s_%d" % (o, i + 1)
+            inst.append((name, None))
+            masks[name] = t
     clean = matte_cleaner()
     zero = np.zeros((H, W), np.uint8)
     names = [n for n, _ in inst]
