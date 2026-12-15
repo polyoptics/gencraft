@@ -15,7 +15,7 @@ import { useBoardsStore, type ProjectGroup } from '../store/boardsStore'
 import { useFreeNodeStore } from '../store/freeNodeStore'
 import { useRailRunStore } from '../store/railRunStore'
 import { useUndoCoordinator } from '../store/undoCoordinator'
-import { EFFECTS, knownKind } from './fx/effects'
+import { EFFECTS, effectParams, knownKind, type EffectKind } from './fx/effects'
 import type { ChainItem } from './fx/chain'
 import { railComboAt, railFaceCombo } from './fx/railChain'
 import { isRail, railMembers } from './rail'
@@ -86,7 +86,13 @@ export function tweakedItems(items: ChainItem[], tweaks: StyleTweaks | undefined
   const fix = <T extends { id: string; params?: Record<string, number>; text?: string }>(x: T): T => {
     const t = tweaks[x.id]
     if (!t) return x
-    return { ...x, params: { ...x.params, ...t.params }, ...(t.text !== undefined ? { text: t.text } : {}) }
+    // A setting put back where the look has it is no change: one the look never stored (it stands at
+    // the card's default) must not count as another look, which would put every drawn frame aside.
+    const kind = (x as unknown as { effect?: EffectKind }).effect
+    const std = kind ? effectParams(kind, undefined) : {}
+    const own = Object.fromEntries(Object.entries(t.params ?? {}).filter(([k, v]) => (x.params && k in x.params) || std[k] !== v))
+    if (!Object.keys(own).length && t.text === undefined) return x
+    return { ...x, params: { ...x.params, ...own }, ...(t.text !== undefined ? { text: t.text } : {}) }
   }
   const walk = (list: ChainItem[]): ChainItem[] => list.map(it => {
     if (it.kind !== 'effect') return it

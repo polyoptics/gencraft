@@ -24,7 +24,7 @@
 // for every frame shown. Transient: nothing here is saved.
 
 import { create } from 'zustand'
-import { forgetImage, runChain, warmChain, type ChainItem } from './chain'
+import { drawingsFor, forgetImage, runChain, warmChain, type ChainItem } from './chain'
 import { clipChunkError, setClipChunk, stripNeedsAux } from './aiEffects'
 import { clipChunks, openClip, type ClipChunkPlan, type OpenClip } from './clipSource'
 import { clipLane, clipLaneWaiting } from './clipRun'
@@ -97,6 +97,8 @@ export const hashOf = (t: string): string => {
   b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
   return (b >>> 0).toString(36) + (a >>> 0).toString(36) + t.length.toString(36)
 }
+/** How long a slider that needs new drawings must rest before they are asked for. */
+const SETTLE_MS = 700
 const READ_BACK = 600
 const readBack = new Map<string, string>()
 let diskDb: Promise<IDBDatabase | null> | null = null
@@ -173,6 +175,9 @@ interface Engine {
   key: string
   items: ChainItem[]
   sig: string
+  /** What the tools must draw for it (chain drawingsFor), and when that last changed. */
+  needs: string
+  needsAt: number
   clipSig: string
   clip: OpenClip | null
   opening: Promise<void> | null
@@ -217,7 +222,7 @@ export function motionAttach(key: string, items: ChainItem[] | null, onFrame?: (
   if (!e || e.clipSig !== clipSig) {
     if (e) motionDrop(key)
     e = {
-      key, items, sig: JSON.stringify(items), clipSig, clip: null, opening: null, frames: new Map(),
+      key, items, sig: JSON.stringify(items), needs: drawingsFor(items), needsAt: 0, clipSig, clip: null, opening: null, frames: new Map(),
       onFrame: onFrame ?? null, drawing: false, timer: 0, lastTick: 0, shown: null, gen: 0,
       diskSig: '', diskLook: null, diskWrote: '',
     }
@@ -232,10 +237,25 @@ export function motionAttach(key: string, items: ChainItem[] | null, onFrame?: (
   if (sig !== e.sig) {
     e.items = items
     e.sig = sig
+    const needs = drawingsFor(items)
+    if (needs !== e.needs) { e.needs = needs; e.needsAt = performance.now() }
     patch(key, { drawn: countDrawn(e) })
     // Paused on a frame: draw it again with the new strip.
     wake(e)
   }
+}
+
+/** Whether a frame can be put on show now, in any version (`rel`: counted from the clip's first; unset:
+ *  the one at the playhead). A changed look keeps its last picture up until the new one is made. */
+export function motionHolds(key: string, rel?: number): boolean {
+  const e = engines.get(key), v = view(key)
+  return !!e && !!v && e.frames.has(rel === undefined ? v.frame : v.first + rel)
+}
+/** The frame at the playhead is from before the last change. */
+export function motionStale(key: string): boolean {
+  const e = engines.get(key), v = view(key)
+  const f = e && v ? e.frames.get(v.frame) : undefined
+  return !!f && f.sig !== e!.sig
 }
 
 /** Forget an engine: its frames and its state. */
@@ -331,7 +351,8 @@ function ensureOpen(e: Engine): Promise<void> {
 
 function countDrawn(e: Engine): number {
   let n = 0
-  for (const f of e.frames.values()) if (f.sig === e.sig) n++
+  // (Only the frames that play: a shot trimmed since may hold one outside.)
+  for (const [k, f] of e.frames) if (f.sig === e.sig && (!e.clip || (k >= e.clip.first && k < e.clip.end))) n++
   return n
 }
 
@@ -492,7 +513,18 @@ async function drawLoop(e: Engine): Promise<void> {
     if (e.clip.workerId && stripNeedsAux(e.items)) {
       const v = view(e.key)
       if (v && !v.note) patch(e.key, { note: `Drawing frame ${Math.max(1, chunk.start - v.first + 1)} of ${v.end - v.first}` })
-      await warmChain(e.items, { id: e.clip.workerId, start: chunk.lo, count: chunk.hi - chunk.lo }, Math.max(e.clip.w, e.clip.h), drawSideOf(e))
+      // A slider that needs new drawings, still being dragged: only where it comes to rest is drawn.
+      while (e.needsAt && performance.now() - e.needsAt < SETTLE_MS) await new Promise(r => window.setTimeout(r, 100))
+      const needs = e.needs
+      const same = () => e.gen === gen && engines.get(e.key) === e && e.needs === needs
+      let poll = 0
+      // Moved on meanwhile: go round again for what is needed now, without sitting the old drawing out.
+      await Promise.race([
+        warmChain(e.items, { id: e.clip.workerId, start: chunk.lo, count: chunk.hi - chunk.lo }, Math.max(e.clip.w, e.clip.h), drawSideOf(e), same),
+        new Promise<void>(r => { poll = window.setInterval(() => { if (!same()) r() }, 100) }),
+      ])
+      window.clearInterval(poll)
+      if (!same()) continue
       if (e.gen !== gen || engines.get(e.key) !== e || !e.clip) return
     }
     const err = await drawChunk(e, chunk, f, gen)
@@ -543,6 +575,7 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
   const clip = e.clip!
   const v0 = view(e.key)!
   const total = v0.end - v0.first
+  const needs = e.needs
   return clipLane(async () => {
     const got = await clip.read(ch.lo, ch.hi)
     if ('error' in got) return got.error
@@ -555,6 +588,9 @@ async function drawChunk(e: Engine, ch: ClipChunkPlan, from: number, gen: number
     try {
       for (;;) {
         if (e.gen !== gen || engines.get(e.key) !== e) return null
+        // Changed to one that needs other drawings: those first, off the lane.
+        if (e.needs !== needs) return null
+        await fromDisk(e)
         const f = nextToDraw(e)
         // Wanted next is in another chunk: let go of this one.
         if (f === null || f < ch.start || f >= ch.start + ch.count) return null

@@ -531,8 +531,10 @@ function askChunk(r: Req, stepId: string): Promise<void> {
  *  drawn ahead waits here, off the clip lane, so another shot's frames can be
  *  put together meanwhile. What it draws is kept by the worker; the chunk's
  *  own pass then reads it at once. `natural`: the clip's long edge. */
-const warming = new Map<string, Promise<void>>()
-export function warmAux(steps: AuxStep[], c: { id: string; start: number; count: number }, natural: number, side: number): Promise<void> {
+const warming = new Map<string, { p: Promise<void>; wanted: (() => boolean)[] }>()
+export function warmAux(steps: AuxStep[], c: { id: string; start: number; count: number }, natural: number, side: number,
+  /** Still needed? Asked when a drawing's turn comes: one nobody needs any more (the dial moved on) is not made. */
+  wanted: () => boolean = () => true): Promise<void> {
   const run = window.vidbarsDesktop?.sketchRun
   if (!run) return Promise.resolve()
   drawSide = Math.max(LINE_SIDE, Math.min(side, natural, 4096))
@@ -545,21 +547,41 @@ export function warmAux(steps: AuxStep[], c: { id: string; start: number; count:
       if (seen.has(r.key)) continue
       seen.add(r.key)
       const key = `warm|${r.key}`
-      let p = warming.get(key)
-      if (!p) {
+      let w = warming.get(key)
+      if (w) w.wanted.push(wanted)
+      else {
+        const asks = [wanted]
         const job = { ...r.job, frames: [], clip: { id: c.id, start: c.start, count: c.count } }
         const owner = steps[i].id
-        p = (async () => {
+        const p = (async () => {
           const kept_ = await run({ ...job, peekOnly: true } as typeof job).catch(() => null) as { miss?: boolean; error?: string } | null
           if (kept_ && !kept_.miss && !kept_.error) return
-          await enqueue({ key, owner, firm: true, lane: 'clip', run: async () => { await run(job).catch(() => null) } })
+          await enqueue({ key, owner, firm: true, lane: 'clip', run: async () => { if (asks.some(f => f())) await run(job).catch(() => null) } })
         })().finally(() => warming.delete(key))
-        warming.set(key, p)
+        w = { p, wanted: asks }
+        warming.set(key, w)
       }
-      jobs.push(p)
+      jobs.push(w.p)
     }
   }
   return Promise.all(jobs).then(() => undefined)
+}
+
+/** What the drawing tools must draw for a strip, as one string: the same string means a change only
+ *  lays the kept drawings over the picture again (a mix slider), another means new drawings. */
+export function drawingsOf(steps: AuxStep[]): string {
+  const was = drawSide
+  drawSide = 0
+  try {
+    return steps.map((s, i) => (!isAuxKind(s.effect) && !s.inputs?.length ? '' : (requests(steps, i, '') ?? []).map(r => r.key).join(' '))).join('\n')
+  } finally { drawSide = was }
+}
+/** Whether moving this slider has the tools draw again (else it changes the picture at once). */
+export function dialRedraws(kind: EffectKind, key: string): boolean {
+  if (kind === 'filmline') return LINE_DIALS.includes(key)
+  if (kind === 'formhatch' || kind === 'bghatch') return !!HATCH_DIALS[kind]?.includes(key)
+  if (kind === 'segment') return ['engine', 'ref', 'lo', 'spacing_follow'].includes(key) || /^(view|scale):/.test(key)
+  return !!LOOK_OF[kind] && !LIVE_ONLY.has(key)
 }
 
 /** The needs of every step for every source, gathered before drawing. */

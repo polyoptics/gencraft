@@ -13,7 +13,7 @@
 import { fx, fitSource, type FxSource, type Tex } from './fxEngine'
 import { EFFECTS, FX_REF_SIDE, effectParams, knownKind, type EffectKind } from './effects'
 import { resolveMediaUrl } from '../useResolvedMedia'
-import { prepareAux, auxFor, releaseAux, warmAux } from './aiEffects'
+import { drawingsOf, prepareAux, auxFor, releaseAux, warmAux } from './aiEffects'
 
 export type ChainItem =
   | { id: string; kind: 'source'; url: string; label: string
@@ -212,9 +212,11 @@ export interface ChainResult {
  *  a drag-out) the run waits for it and draws once. */
 /** Have everything a clip's chunk needs drawn, ahead of putting its frames
  *  together (aiEffects warmAux). */
-export function warmChain(items: ChainItem[], clip: { id: string; start: number; count: number }, natural: number, drawSide: number): Promise<void> {
-  return warmAux(planChain(effectiveItems(items)).steps.map(s => s.item), clip, natural, drawSide)
+export function warmChain(items: ChainItem[], clip: { id: string; start: number; count: number }, natural: number, drawSide: number, wanted?: () => boolean): Promise<void> {
+  return warmAux(planChain(effectiveItems(items)).steps.map(s => s.item), clip, natural, drawSide, wanted)
 }
+/** What the drawing tools must draw for this strip (aiEffects drawingsOf). */
+export const drawingsFor = (items: ChainItem[]): string => drawingsOf(planChain(effectiveItems(items)).steps.map(s => s.item))
 
 export async function runChain(items: ChainItem[], maxSide: number, previewSide: number | false = 220, opts: {
   live?: boolean

@@ -7,8 +7,8 @@ import type { DockedClip } from '../../utils/filmShots'
 import { CanvasMirror } from '../UI/CanvasMirror'
 import { EFFECTS, effectParams, knownKind, type ParamDef } from '../../utils/fx/effects'
 import { runChain, type ChainItem } from '../../utils/fx/chain'
-import { useAuxStore } from '../../utils/fx/aiEffects'
-import { MOTION_SIDE, clipStill, motionAttach, motionFrameAt, motionPlay, motionRange, motionRest, motionSeek, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
+import { dialRedraws, useAuxStore } from '../../utils/fx/aiEffects'
+import { MOTION_SIDE, clipStill, motionAttach, motionFrameAt, motionHolds, motionPlay, motionRange, motionRest, motionSeek, motionStale, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
 import { makeClip } from '../../utils/fx/clipRun'
 import { saveCanvasImage } from '../../utils/saveImage'
 import { diskFileUrl } from '../../utils/diskUrl'
@@ -221,8 +221,9 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const curRef = useRef(curKey)
   const stillAt = useStillAt(s => (curKey ? s.at[curKey] ?? 0 : 0))
   // Played or scrubbed frames are up (false again once a still frame is picked).
-  // (Its own frames: asked to play or draw is not enough while none is drawn yet.)
-  const m0Engaged = useClipMotion(s => !!(curKey && s.byKey[curKey]?.engaged && s.byKey[curKey]!.drawn > 0))
+  // (Its own frames: asked to play or draw is not enough while the one at the playhead is not drawn yet.
+  // One from before a slider moved counts: it stays up until the new one is made.)
+  const m0Engaged = useClipMotion(s => !!(curKey && s.byKey[curKey]?.engaged && motionHolds(curKey)))
   const shownKey = useRef('')
   curRef.current = curKey
   useEffect(() => {
@@ -236,14 +237,16 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
       let dead = false, moved = false
       motionAttach(curKey, currentItems, c => { if (curRef.current === curKey) { moved = true; setCanvas(c) } })
       const had = useClipMotion.getState().byKey[curKey]
-      if (had && had.engaged && had.drawn > 0) motionSeek(curKey, had.frame)
+      if (had && had.engaged && motionHolds(curKey)) motionSeek(curKey, had.frame)
       // The still is one real frame of the shot (the one picked on the bar
       // under the picture, the first by default): its poster is a thumbnail.
       const first = currentItems[0] as Source
+      // (Looking at a frame of its own that is not drawn: that frame, not the first.)
+      const at = had?.engaged && had.end - had.first > 1 ? (had.frame - had.first) / (had.end - had.first - 1) : stillAt
       const draw = () => {
         const v = useClipMotion.getState().byKey[curKey]
-        if (moved || (v?.engaged && v.drawn > 0)) return
-        void clipStill(first, stillAt).then(url => {
+        if (moved || (v?.engaged && motionHolds(curKey))) return
+        void clipStill(first, at).then(url => {
           if (dead || moved || !(url || first.url)) return
           const still: ChainItem[] = [{ ...first, url: url ?? first.url, video: undefined }, ...currentItems.slice(1)]
           return runChain(still, MOTION_SIDE, false, { live: true }).then(r => {
@@ -537,7 +540,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const moving = !!(m && clip && moves(clip))
   /** The frame on show, from the shot's first. */
   /** Its own frames are up (not the one still frame). */
-  const up = !!m && m.engaged && m.drawn > 0
+  const up = !!m && m.engaged && motionHolds(curKey)
   const at = m ? (up ? m.frame - m.first : Math.round(stillAt * Math.max(0, len - 1))) : 0
   const range = clip ? ranges[clip.key] : undefined
   // Look B, the mask and the wipe's source, at the frame on show.
@@ -610,7 +613,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     if (!m || !moving) return
     const to = Math.max(0, Math.min(len - 1, Math.round(f)))
     if (playing) setPlaying(false)
-    if (m.drawn >= len) motionSeek(curKey, m.first + to)
+    if (motionHolds(curKey, to)) motionSeek(curKey, m.first + to)
     else { if (m.playing) motionPlay(curKey, false); setStillAt(curKey, len > 1 ? to / (len - 1) : 0); motionRest(curKey) }
   }
   const setRange = (p: { a?: number | null; b?: number | null } | null) => {
@@ -834,7 +837,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
               </div>
             )}
             {m?.note && (
-              <div data-look-mixer-note style={{ position: 'absolute', right: 10, top: 8, fontSize: 12, color: C.dim, textShadow: '0 1px 2px #000' }}>{m.note}</div>
+              <div data-look-mixer-note style={{ position: 'absolute', right: 10, top: 8, fontSize: 12, color: C.dim, textShadow: '0 1px 2px #000' }}>{up && motionStale(curKey) ? `Showing the last version. ${m.note}` : m.note}</div>
             )}
             {m?.error && (
               <div style={{ position: 'absolute', left: 10, bottom: 8, fontSize: 12, color: C.warn, textShadow: '0 1px 2px #000' }}>{m.error}</div>
@@ -855,7 +858,8 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
                   const at = Math.max(0, Math.min(1, (x - r.left) / r.width))
                   const v = useClipMotion.getState().byKey[curKey]
                   if (!v) return
-                  if (v.playing || v.drawn >= len) motionSeek(curKey, v.first + Math.min(len - 1, Math.floor(at * len)))
+                  const to = Math.min(len - 1, Math.floor(at * len))
+                  if (v.playing || motionHolds(curKey, to)) motionSeek(curKey, v.first + to)
                   else { setStillAt(curKey, at); motionRest(curKey) }
                 }
                 go(e.clientX)
@@ -956,7 +960,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
                   <SegmentWords value={r.text ?? ''} onCommit={text => { checkpoint(); setTweak(r.id, { text }) }} />
                 )}
                 {def.params.map(p => (
-                  <Slider key={p.key} p={p} v={vals[p.key]} changed={tweaked(r.id, p.key)}
+                  <Slider key={p.key} p={p} redraws={dialRedraws(def.kind, p.key)} v={vals[p.key]} changed={tweaked(r.id, p.key)}
                     onStart={checkpoint}
                     onChange={v => setTweak(r.id, { key: p.key, v })}
                     onReset={() => resetParam(r.id, p.key)} />
@@ -986,9 +990,9 @@ function downsized(src: HTMLCanvasElement, side: number): string | null {
   return c.toDataURL('image/jpeg', 0.92)
 }
 
-const Slider: React.FC<{ p: ParamDef; v: number; changed: boolean; onStart: () => void; onChange: (v: number) => void; onReset: () => void }> = ({ p, v, changed, onStart, onChange, onReset }) => (
+const Slider: React.FC<{ p: ParamDef; redraws: boolean; v: number; changed: boolean; onStart: () => void; onChange: (v: number) => void; onReset: () => void }> = ({ p, redraws, v, changed, onStart, onChange, onReset }) => (
   <div data-look-mixer-param={p.label} style={{ display: 'grid', gridTemplateColumns: '1fr 64px 16px', gap: '2px 6px', alignItems: 'center', padding: '2px 0' }}>
-    <span style={{ gridColumn: '1 / 4', color: changed ? C.sel : C.text }}>{p.label}</span>
+    <span style={{ gridColumn: '1 / 4', color: changed ? C.sel : C.text }}>{p.label}{redraws && <span data-look-mixer-redraws title="This one needs new drawings, which takes a while. The last picture stays up until they are ready. Sliders without this mark change the picture from what is already drawn" style={{ color: C.dim, fontSize: 11, marginLeft: 6 }}>redraws</span>}</span>
     <input type="range" min={p.min} max={p.max} step={p.step} value={v}
       onPointerDown={onStart}
       onChange={e => onChange(Number(e.target.value))} style={{ accentColor: C.accent, width: '100%' }} />
