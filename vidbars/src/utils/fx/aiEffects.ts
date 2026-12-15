@@ -607,8 +607,9 @@ export function heldRequests(steps: AuxStep[], side: number): { reqs: Map<string
       if (!isAuxKind(steps[i].effect) && !steps[i].inputs?.length) continue
       const rs = requests(steps, i, HELD_URL)
       reqs.set(planKey(i, HELD_URL), rs)
-      // (A Segment card that cuts nothing out passes the picture on: its mask is not looked at.)
-      if (steps[i].effect === 'segment' && !(steps[i].params?.cut ?? 0)) continue
+      // (A Segment card that cuts nothing out passes the picture on to the next card: its mask is not looked at.
+      // At the end of a strip it IS the picture: the mixer's mask view.)
+      if (steps[i].effect === 'segment' && i < steps.length - 1 && !(steps[i].params?.cut ?? 0)) continue
       for (const r of rs ?? []) if (!r.quiet && !list.has(r.key)) list.set(r.key, { key: r.key, slot: `${steps[i].id}|${r.what}`, job: r.job })
     }
     return { reqs, list: [...list.values()] }
