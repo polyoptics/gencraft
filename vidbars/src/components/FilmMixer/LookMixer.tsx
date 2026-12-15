@@ -575,6 +575,15 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   const look = styleOf(current ?? undefined)
   const rows = look ? styleEffects(tweakedItems(look.items, clip ? shots[clip.key]?.tweaks : undefined)) : []
   const tweaked = (effectId: string, key: string) => !!(clip && shots[clip.key]?.tweaks?.[effectId]?.params && key in shots[clip.key]!.tweaks![effectId].params!)
+  /** Drawing settings this shot has of its own: not changed here, but said, as they make it differ from its look. */
+  const lookRows = new Map((look ? styleEffects(look.items) : []).map(x => [x.id, x]))
+  const ownDrawing = rows.flatMap(r => {
+    const def = EFFECTS[knownKind(r.effect)], was = lookRows.get(r.id)
+    if (!was) return []
+    const now = effectParams(def.kind, r.params), then = effectParams(def.kind, was.params)
+    return [...((r.text ?? '') !== (was.text ?? '') ? [`finds ${r.text}`] : []),
+      ...def.params.filter(p => dialRedraws(def.kind, p.key) && now[p.key] !== then[p.key]).map(p => `${p.label} ${p.names?.[Math.round((now[p.key] - p.min) / p.step)] ?? +now[p.key].toFixed(2)}`)]
+  })
   const usedBy = (id: string) => clips.filter(c => (styleFor(c)?.id) === id).length
   // Each look its own colour along the film: a card coloured by hand keeps
   // its colour; Style cards in their type's colour take one each from the
@@ -1069,17 +1078,19 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
             )
           })()}
           {!look && <div style={{ color: C.dim }}>No look on this shot yet.</div>}
+          {ownDrawing.length > 0 && <div data-look-mixer-own-drawing title="Set on this shot before. Discard changes puts the look's own back" style={{ color: C.dim, fontSize: 12, marginBottom: 6 }}>Drawn its own way here: {ownDrawing.join(', ')}</div>}
           {rows.map(r => {
             const def = EFFECTS[knownKind(r.effect)]
             const vals = effectParams(def.kind, r.params)
+            // Only what changes the picture at once (Brian 2026-12-15): how a layer is DRAWN belongs to the look, set
+            // on its loop strip. (Depth only guides a hatch's drawing.)
+            const dials = def.kind === 'depth' ? [] : def.params.filter(p => !dialRedraws(def.kind, p.key))
+            if (!dials.length) return null
             return (
               <div key={r.id} data-look-mixer-effect={def.label} style={{ marginBottom: 10, marginLeft: r.depth * 10, opacity: r.off ? 0.45 : 1 }}>
                 <div style={{ color: def.color, fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', margin: '6px 0 4px' }}>{def.glyph} {def.label}{r.off ? ' (off)' : ''}</div>
-                {def.kind === 'segment' && (
-                  <SegmentWords value={r.text ?? ''} onCommit={text => { checkpoint(); setTweak(r.id, { text }) }} />
-                )}
-                {def.params.map(p => (
-                  <Slider key={p.key} p={p} redraws={dialRedraws(def.kind, p.key)} v={vals[p.key]} changed={tweaked(r.id, p.key)} idle={r.off ? '' : idleWhy(def.kind, p.key, rows)}
+                {dials.map(p => (
+                  <Slider key={p.key} p={p} v={vals[p.key]} changed={tweaked(r.id, p.key)} idle={r.off ? '' : idleWhy(def.kind, p.key, rows)}
                     onStart={checkpoint}
                     onChange={v => setTweak(r.id, { key: p.key, v })}
                     onReset={() => resetParam(r.id, p.key)} />
@@ -1112,12 +1123,11 @@ function downsized(src: HTMLCanvasElement, side: number): string | null {
 
 /** Why a mix slider has nothing to mix in this look, or ''. */
 const idleWhy = (kind: string, key: string, rows: { effect: string; off?: boolean }[]): string => {
-  if (kind === 'depth') return 'only guides the hatch'
   const need = kind === 'linemix' ? 'filmline' : kind !== 'shademix' ? '' : key.startsWith('hatch') ? 'formhatch' : key.startsWith('bg') ? 'bghatch' : key === 'stipple' ? 'stipple' : key === 'halftone' ? 'halftoneshade' : ''
   return need && !rows.some(r => r.effect === need && !r.off) ? `no ${EFFECTS[knownKind(need as never)].label} in this look` : ''
 }
 
-const Slider: React.FC<{ p: ParamDef; redraws: boolean; v: number; changed: boolean; idle: string; onStart: () => void; onChange: (v: number) => void; onReset: () => void }> = ({ p, redraws, v, changed, idle, onStart, onChange, onReset }) => {
+const Slider: React.FC<{ p: ParamDef; v: number; changed: boolean; idle: string; onStart: () => void; onChange: (v: number) => void; onReset: () => void }> = ({ p, v, changed, idle, onStart, onChange, onReset }) => {
   const [typed, setTyped] = useState<string | null>(null)
   const shown = v.toFixed(p.step >= 1 ? 0 : 2)
   const commit = () => {
@@ -1129,7 +1139,7 @@ const Slider: React.FC<{ p: ParamDef; redraws: boolean; v: number; changed: bool
   }
   return (
     <div data-look-mixer-param={p.label} style={{ display: 'grid', gridTemplateColumns: '1fr 64px 16px', gap: '2px 6px', alignItems: 'center', padding: '2px 0', opacity: idle ? 0.5 : 1 }}>
-      <span onDoubleClick={onReset} title="Double-click: back to the look's own value" style={{ gridColumn: '1 / 4', color: changed ? C.sel : C.text, userSelect: 'none' }}>{p.label}{redraws && <span data-look-mixer-redraws title="This one needs new drawings: the frame on show in seconds, then the rest of the shot. The last picture stays up until they are ready. Sliders without this mark change the picture at once" style={{ color: C.dim, fontSize: 11, marginLeft: 6 }}>redraws</span>}
+      <span onDoubleClick={onReset} title="Double-click: back to the look's own value" style={{ gridColumn: '1 / 4', color: changed ? C.sel : C.text, userSelect: 'none' }}>{p.label}
         {idle && <span style={{ color: C.warn, fontSize: 11, marginLeft: 6 }}>{idle}</span>}</span>
       {/* Let go, the keys are the player's again: arrows step frames, Ctrl+Z undoes. */}
       <input type="range" min={p.min} max={p.max} step={p.step} value={v}
@@ -1160,19 +1170,6 @@ const FlagNote: React.FC<{ value: string; flagged: boolean; onCommit: (t: string
       onChange={e => setT(e.target.value)} onBlur={() => { if (t !== null) onCommit(t); setT(null) }}
       onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setT(null); const el = e.currentTarget; window.setTimeout(() => el.blur(), 0) } }}
       style={{ width: 170, height: 24, boxSizing: 'border-box', background: C.panel2, color: C.text, border: `1px solid ${C.line}`, borderRadius: 3, fontFamily: 'inherit', fontSize: 12, padding: '0 6px' }} />
-  )
-}
-
-/** A Segment card's words for this shot (who is in it). Written on leaving
- *  the box: every change draws the masks again. */
-const SegmentWords: React.FC<{ value: string; onCommit: (t: string) => void }> = ({ value, onCommit }) => {
-  const [t, setT] = useState(value)
-  const [seen, setSeen] = useState(value)
-  if (seen !== value) { setSeen(value); setT(value) }
-  return (
-    <textarea value={t} rows={2} onChange={e => setT(e.target.value)} onBlur={() => { if (t !== value) onCommit(t) }}
-      placeholder="What to find, e.g. person"
-      style={{ width: '100%', boxSizing: 'border-box', background: C.panel2, color: C.text, border: `1px solid ${C.line}`, borderRadius: 4, fontFamily: 'inherit', fontSize: 12, padding: 4, resize: 'vertical' }} />
   )
 }
 
