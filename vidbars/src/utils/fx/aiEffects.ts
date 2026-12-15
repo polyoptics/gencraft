@@ -436,11 +436,18 @@ function pictureOf(img: HTMLImageElement): string {
   return url
 }
 
-function decode(url: string | undefined): Promise<HTMLImageElement | null> {
-  if (!url) return Promise.resolve(null)
-  const img = new Image()
-  img.src = url
-  return img.decode().then(() => img, () => null)
+async function decode(url: string | undefined): Promise<HTMLImageElement | null> {
+  if (!url) return null
+  // With dozens of layers read at once, decode() refuses some of them although the file is fine (2026-12-15:
+  // finished frames came out without their outline, a few at random). Asked again, they decode.
+  for (let k = 0; k < 8; k++) {
+    if (k) await new Promise(r => setTimeout(r, 25 * 2 ** k))
+    const img = new Image()
+    img.src = url
+    if (await img.decode().then(() => img.naturalWidth > 0, () => false)) return img
+  }
+  console.warn('[fx] a drawn layer would not open:', url.slice(0, 200))
+  return null
 }
 
 function ask(r: Req, img: HTMLImageElement, firm: boolean, owner: string): Promise<void> {
@@ -521,6 +528,12 @@ function askChunk(r: Req, stepId: string): Promise<void> {
     if (!k || 'error' in k) { keep(r.key, k ?? { error: 'nothing came back for this frame' }); shown.push(r.key); return }
     const imgs = Object.fromEntries(await Promise.all(Object.entries(k.files)
       .map(async ([n, p_]) => [n, p_ ? await decode(diskFileUrl(p_)) : null] as const)))
+    // A layer that is there but will not open is a failure, never a frame without that layer.
+    const lost = Object.entries(k.files).find(([n, p_]) => p_ && !imgs[n])
+    if (lost) {
+      chunkFailed ??= `${r.what}: its ${lost[0]} layer would not open`
+      keep(r.key, { error: `its ${lost[0]} layer would not open` }); shown.push(r.key); return
+    }
     keep(r.key, { imgs, colors: k.colors, scales: k.scales })
     shown.push(r.key)
   })
