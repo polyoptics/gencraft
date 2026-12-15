@@ -16,6 +16,7 @@ import { cardFaceSize, createMediaCard } from '../../utils/cardGrid'
 import { markNew } from '../../utils/newCards'
 import { styleEffects, styleOf, tweakedItems } from '../../utils/styleCard'
 import { deckGifShots, makeDeckMovie } from '../../utils/makeGif'
+import { LookChips } from './LookChips'
 import { LookSetups } from './LookSetups'
 import { type MixView, copyShotTo, keepForShots, sameChange, shotChanged, shotUndecided, writeMix, clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak,
   canRender, renderFirst, renderOpen, startRender, stopRender, useLookRender } from '../../utils/lookMix'
@@ -144,6 +145,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   nodeId: string; clips: DockedClip[]; styles: ProjectGroup[]; fit: number; width: number
 }) {
   const shots: Shots = useFreeNodeStore(s => s.nodes[nodeId]?.lookMix?.shots) ?? EMPTY
+  const lookColours = useFreeNodeStore(s => s.nodes[nodeId]?.lookMix?.looks?.colours)
   // Where the artist was (shot, frame, how it is looked at): kept with the tool on this computer.
   const viewStore = `vidbars.lookMix.view.${nodeId}`
   const was = useRef<{ shot?: string; at?: number; lookB?: string; wipe?: number; zoom?: number; loop?: boolean; nb?: number }>(null as never)
@@ -577,7 +579,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
   // Each look its own colour along the film: a card coloured by hand keeps
   // its colour; Style cards in their type's colour take one each from the
   // mixer's set, in the order they are docked.
-  const colourOf = (g: ProjectGroup | null) => (!g ? '#3a4046' : g.ownColor && g.color ? g.color : LOOK_COLOURS[Math.max(0, styles.indexOf(g)) % LOOK_COLOURS.length])
+  const colourOf = (g: ProjectGroup | null) => (!g ? '#3a4046' : lookColours?.[g.id] ? lookColours[g.id] : g.ownColor && g.color ? g.color : LOOK_COLOURS[Math.max(0, styles.indexOf(g)) % LOOK_COLOURS.length])
   const len = m ? Math.max(1, m.end - m.first) : 1
   const moving = !!(m && clip && moves(clip))
   /** The frame on show, from the shot's first. */
@@ -834,16 +836,14 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
             {styles.length === 0 && (
               <span data-look-mixer-no-looks style={{ color: C.dim }}>Dock a Style card with the deck (right-click a loop strip: Make a Style card).</span>
             )}
-            {styles.map(g => (
-              <button key={g.id} data-look-mixer-look={g.name}
-                title={`Give this look to the ${selected.size === 1 ? 'selected shot' : `${selected.size} selected shots`}, or drag it onto any shot`}
-                draggable onDragStart={e => { e.stopPropagation(); e.dataTransfer.setData(LOOK_DRAG, g.id); e.dataTransfer.effectAllowed = 'copy' }}
-                onClick={() => giveLook(g.id)}
-                style={{ ...btn, fontWeight: 600, border: `1px solid ${current?.id === g.id ? '#fff' : C.line}` }}>
-                <i style={{ width: 10, height: 10, borderRadius: 2, background: colourOf(g), display: 'inline-block' }} />
-                {g.name}<span style={{ color: C.dim, fontWeight: 400 }}>{usedBy(g.id)}</span>
-              </button>
-            ))}
+            <LookChips nodeId={nodeId} styles={styles} currentId={current?.id} selectedCount={selected.size} shotCount={clips.length} usedBy={usedBy} colourOf={colourOf}
+              palette={LOOK_COLOURS} onGive={giveLook} onGiveAll={id => giveLookTo(nodeId, clips.map(c => c.key), id)} dragType={LOOK_DRAG} btn={btn} C={C}
+              onSelect={id => {
+                const of = clips.filter(c => styleFor(c)?.id === id), k = clips.findIndex(c => c.key === of[0]?.key)
+                if (!of.length) return
+                if (clip && styleFor(clip)?.id !== id) goTo(k, true)
+                setSel(new Set(of.map(c => c.key)))
+              }} />
           </div>
           <div style={{ display: 'flex', height: 16, borderRadius: 3, overflow: 'hidden', background: C.panel2, marginBottom: 6 }}>
             {clips.map((c, k) => (

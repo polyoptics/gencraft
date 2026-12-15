@@ -152,6 +152,26 @@ export const mainSetup = (m: Mix | undefined): string => m?.setup ?? 'Setup 1'
 const mixOf = (nodeId: string): Mix | undefined => useFreeNodeStore.getState().nodes[nodeId]?.lookMix
 const setMix = (nodeId: string, m: Mix) => { checkpoint(); useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: m }) }
 const bare = (shots: MixShots): MixShots => Object.fromEntries(Object.entries(shots).map(([k, v]) => { const { flag: _f, note: _n, ...rest } = v; return [k, rest] }))
+// How the looks stand in the mixer's row. The Style cards themselves are left alone.
+type LookRow = NonNullable<Mix['looks']>
+const setRow = (nodeId: string, change: LookRow) => { const m = mixOf(nodeId) ?? { shots: {} }; setMix(nodeId, { ...m, looks: { ...m.looks, ...change } }) }
+/** Put a look where another one is (`all`: the looks as they stand now). Moved there, it is up front. */
+export function moveLook(nodeId: string, all: string[], id: string, to: string): void {
+  const from = all.indexOf(id), at = all.indexOf(to)
+  if (from < 0 || at < 0 || from === at) return
+  const order = all.filter(x => x !== id)
+  order.splice(at, 0, id)
+  setRow(nodeId, { order, away: (mixOf(nodeId)?.looks?.away ?? []).filter(x => x !== id) })
+}
+/** Keep a look up front, or under "more looks". */
+export function pinLook(nodeId: string, id: string, on: boolean): void {
+  const away = (mixOf(nodeId)?.looks?.away ?? []).filter(x => x !== id)
+  setRow(nodeId, { away: on ? away : [...away, id] })
+}
+export function colourLook(nodeId: string, colours: Record<string, string>): void {
+  setRow(nodeId, { colours: { ...mixOf(nodeId)?.looks?.colours, ...colours } })
+}
+
 /** Why a setup cannot have this name, or null. */
 function badName(m: Mix | undefined, name: string): string | null {
   if (!name) return 'Give it a name'

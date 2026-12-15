@@ -135,6 +135,8 @@ export interface FreeNodeData {
   lookMix?: { shots: Record<string, { style?: string; tweaks?: import('../utils/styleCard').StyleTweaks; /** A mark on the shot, to come back to it. */ flag?: 'red' | 'amber' | 'blue'; /** What to come back to, with the mark. */ note?: string; /** Its own settings were decided on: kept for this shot only. */ kept?: true }>
     /** Draw every docked shot ahead (utils/lookMix drawAhead): asked for, so it is taken up again after the app reloads. */
     drawAll?: boolean
+    /** How the looks stand in the mixer's row: their order, the ones under "more looks", their colours (by Style card). */
+    looks?: { order?: string[]; away?: string[]; colours?: Record<string, string> }
     /** The setup in use (the look of every shot, under a name); `shots` is it. */
     setup?: string
     /** The other setups, as they were left (utils/lookMix openSetup). */
