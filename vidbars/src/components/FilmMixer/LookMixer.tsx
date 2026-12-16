@@ -1170,7 +1170,8 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
                   ? <Swatch key={`${r.id}|${p.key}`} {...line} onChange={v => { setShowB(false); setShotTweak(nodeId, selected, r.id, { params: p.key === 'ink_colour' && vals.tint > 0 ? { ink_colour: v, tint: 0 } : { [p.key]: v } }) }} />
                   : <Slider key={`${r.id}|${p.key}`} {...line} onChange={v => setTweak(r.id, { key: p.key, v })} />
               })}
-              {g.title === 'Outline colour' && <CastRows cast={cast ?? []} onStart={checkpoint} onChange={c => { setShowB(false); setCast(nodeId, c) }} />}
+              {g.title === 'Outline colour' && <CastRows cast={cast ?? []} picked={g.items.some(({ r, p }) => p.key === 'pencil_colour' && effectParams(r.effect, r.params)[p.key] !== p.default)}
+                onUse={() => { const x = g.items.find(({ p }) => p.key === 'pencil_colour'); if (x) { checkpoint(); setShotTweak(nodeId, selected, x.r.id, { params: { pencil_colour: x.p.default } }) } }} onStart={checkpoint} onChange={c => { setShowB(false); setCast(nodeId, c) }} />}
             </div>
           ))}
           {rows.map(r => {
@@ -1225,7 +1226,7 @@ const idleWhy = (kind: string, key: string, rows: { effect: string; off?: boolea
 
 /** The film's characters: each one's pencil outline in a colour of their own, in every shot and every look. Their name
  *  opens how they are found. */
-const CastRows: React.FC<{ cast: CastMember[]; onStart: () => void; onChange: (c: CastMember[]) => void }> = ({ cast, onStart, onChange }) => {
+const CastRows: React.FC<{ cast: CastMember[]; /** A pencil colour is picked here: it is used in place of theirs. */ picked: boolean; /** Put the picked one away. */ onUse: () => void; onStart: () => void; onChange: (c: CastMember[]) => void }> = ({ cast, picked, onUse, onStart, onChange }) => {
   const [open, setOpen] = useState<string | null>(null)
   const [draft, setDraft] = useState({ name: '', words: '' })
   const field: React.CSSProperties = { width: '100%', height: 22, boxSizing: 'border-box', background: C.bg, color: C.text, border: `1px solid ${C.line}`, borderRadius: 3, padding: '0 6px', fontFamily: 'inherit', fontSize: 12 }
@@ -1249,6 +1250,7 @@ const CastRows: React.FC<{ cast: CastMember[]; onStart: () => void; onChange: (c
   )
   return (
     <div data-look-mixer-cast>
+      {picked && cast.length > 0 && <div style={{ color: C.dim, fontSize: 11, lineHeight: '14px', breakInside: 'avoid' }}>The Pencil colour above was picked for this look or shot, so it is used. <span data-look-mixer-cast-use onClick={onUse} style={{ color: C.sel, cursor: 'pointer' }}>Use the characters' own</span></div>}
       {cast.map(c => (
         <div key={c.id} style={{ breakInside: 'avoid' }}>
           <div data-look-mixer-param={c.name} style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr) 14px', gap: '0 6px', alignItems: 'center', minHeight: 24, fontSize: 12 }}>
@@ -1256,7 +1258,7 @@ const CastRows: React.FC<{ cast: CastMember[]; onStart: () => void; onChange: (c
             <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <input type="color" value={`#${hexOf(c.colour)}`} onPointerDown={onStart} onChange={e => onChange(cast.map(x => (x.id === c.id ? { ...x, colour: parseInt(e.target.value.slice(1), 16) } : x)))}
                 style={{ width: 56, height: 20, padding: 0, border: `1px solid ${C.line}`, borderRadius: 3, background: 'none', cursor: 'pointer' }} />
-              <span style={{ color: C.dim }}>every shot</span>
+              <span style={{ color: C.dim }}>{picked ? 'not used here' : 'every shot'}</span>
             </span>
             <span />
           </div>

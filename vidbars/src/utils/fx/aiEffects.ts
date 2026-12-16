@@ -44,9 +44,16 @@ export const castObjects = (cast: CastMember[]): Record<string, string[]> => ({
   _cast: ['person'],
   ...Object.fromEntries(cast.slice(0, CAST_MOST).map((c, i) => [`c${i}`, c.words.split(/[,;\n]/).map(x => x.trim()).filter(Boolean)] as const).filter(([, w]) => w.length)),
 })
+/** The characters whose colours the outline at step i takes. None where a pencil colour was picked for the look or the
+ *  shot: that one is meant for all of it. */
 const castAt = (steps: AuxStep[], i: number): CastMember[] => {
-  for (let j = i + 1; j < steps.length && steps[j].effect !== 'filmline'; j++) if (steps[j].effect === 'linemix' && steps[j].cast?.some(c => c.words.trim())) return steps[j].cast!
-  return []
+  let cast: CastMember[] = []
+  for (let j = i + 1; j < steps.length && steps[j].effect !== 'filmline'; j++) {
+    if (steps[j].effect !== 'linemix') continue
+    if ((steps[j].params?.pencil_colour ?? MIX_NEUTRAL.pencil_colour) !== MIX_NEUTRAL.pencil_colour) return []
+    if (steps[j].cast?.some(c => c.words.trim())) cast = steps[j].cast!
+  }
+  return cast
 }
 
 /** A Segment card's text: one thing per line, "name: phrase, phrase".
