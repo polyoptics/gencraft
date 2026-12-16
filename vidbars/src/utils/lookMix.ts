@@ -18,8 +18,10 @@ import type { ChainItem } from './fx/chain'
 import { docked, dockedCards, type DockedClip } from './filmShots'
 import { newStyleCard, setStyleItems, styleOf, tweakedItems, type StyleTweaks } from './styleCard'
 import { create } from 'zustand'
-import { handFramesToRenderer, hashOf, motionAttach, motionDrawAll, motionRescan, setRendererHas, useClipMotion } from './fx/clipMotion'
+import { handFramesToRenderer, hashOf, motionAttach, motionDrawAll, motionRescan, setOnSlowDraw, setRendererHas, useClipMotion } from './fx/clipMotion'
 import { clipFileUrl } from './fx/clipSource'
+import { dialRedraws } from './fx/aiEffects'
+import { effectParams } from './fx/effects'
 import { loadImage } from './fx/chain'
 import { cardFaceSize, createMediaCard } from './cardGrid'
 import { markNew } from './newCards'
@@ -403,6 +405,8 @@ export interface RenderView {
   drawn: Record<string, { drawn: number; of: number }>
   /** Per moving shot, the look it wears now (hashed). */
   looks: Record<string, string>
+  /** Shots whose every layer is drawn for the look they wear now, however its layers are mixed: they play as they are. */
+  laid: Record<string, true>
 }
 export const useLookRender = create<{ byNode: Record<string, RenderView>; off: boolean }>(() => ({ byNode: {}, off: false }))
 
@@ -416,6 +420,31 @@ if (typeof window !== 'undefined') void window.vidbarsDesktop?.lookRenderState?.
 export const renderOpen = (s: LookRenderStatus | null | undefined): boolean => !!s && (s.state === 'waiting' || s.state === 'running')
 
 const lookOf = (items: ChainItem[]): string => hashOf(JSON.stringify(items))
+
+/** What has to be DRAWN for a shot: its look without the settings that only mix what is drawn. Moving one of those
+ *  asks nothing of the renderer (Brian 2026-12-16: Halftone strength set it drawing the shot again). */
+function drawingOf(items: ChainItem[]): string {
+  type E = { effect: Extract<ChainItem, { kind: 'effect' }>['effect']; params?: Record<string, number>; text?: string; off?: boolean; solo?: boolean }
+  const one = (x: E) => [x.effect, x.text ?? '', !!x.off, !!x.solo,
+    Object.entries(effectParams(x.effect, x.params)).filter(([k]) => x.effect === 'depth' || dialRedraws(x.effect, k)).sort(([a], [b]) => (a < b ? -1 : 1))]
+  const walk = (l: ChainItem[]): unknown[] => l.map(x => (x.kind === 'effect' ? [...one(x), (x.inputs ?? []).map(one), (x.rows ?? []).map(walk)] : x))
+  return hashOf(JSON.stringify(walk(items)))
+}
+/** Per tool and shot, the drawing that was last finished for it: kept on this computer, as the drawn layers are. */
+const laidStore = (nodeId: string) => `vidbars.lookMix.laid.${nodeId}`
+const laidBy = new Map<string, Record<string, string>>()
+const laidOf = (nodeId: string): Record<string, string> => {
+  let l = laidBy.get(nodeId)
+  if (!l) { try { l = JSON.parse(localStorage.getItem(laidStore(nodeId)) ?? '{}') ?? {} } catch { l = {} } laidBy.set(nodeId, l!) }
+  return l!
+}
+const keepLaid = (nodeId: string) => { try { localStorage.setItem(laidStore(nodeId), JSON.stringify(laidOf(nodeId))) } catch { /* private window */ } }
+setOnSlowDraw(engine => {
+  for (const id of laidBy.keys()) {
+    const key = engine.startsWith(`mix:${id}:`) ? engine.slice(`mix:${id}:`.length) : ''
+    if (key && laidOf(id)[key]) { delete laidOf(id)[key]; keepLaid(id) }
+  }
+})
 
 /** A picture kept inside the project, as the renderer can read it. */
 async function stillForRenderer(url: string): Promise<string | null> {
@@ -536,10 +565,19 @@ export async function pollRender(): Promise<void> {
       const dk = docked(node, groups, boards)
       const movers = dk.styles.length ? dk.clips.filter(shotMoves) : []
       const list = movers.map(c => ({ key: c.key, engine: mixKey(node.id, c), look: lookOf(shotItems(node.id, c, dk.styles)) }))
+      const drawing = new Map(movers.map(c => [c.key, drawingOf(shotItems(node.id, c, dk.styles))]))
       const st = await d.lookRenderState(node.id, list)
       if (!st) continue
       const prev = useLookRender.getState().byNode[node.id]
-      const view: RenderView = { ...st, looks: Object.fromEntries(list.map(x => [x.key, x.look])) }
+      const had = laidOf(node.id)
+      let more = false
+      for (const x of list) {
+        const v = st.drawn[x.key]
+        if (v && v.of > 0 && v.drawn >= v.of && had[x.key] !== drawing.get(x.key)) { had[x.key] = drawing.get(x.key)!; more = true }
+      }
+      if (more) keepLaid(node.id)
+      const laid = Object.fromEntries(list.filter(x => had[x.key] === drawing.get(x.key)).map(x => [x.key, true as const]))
+      const view: RenderView = { ...st, looks: Object.fromEntries(list.map(x => [x.key, x.look])), laid }
       views[node.id] = prev && JSON.stringify(prev) === JSON.stringify(view) ? prev : view
       for (const x of list) {
         const v = st.draw && renderOpen(st.draw) && !st.draw.interrupted ? st.draw.shots[x.key] : undefined
@@ -555,11 +593,12 @@ export async function pollRender(): Promise<void> {
       const sig = JSON.stringify(list)
       if (node.lookMix?.drawAll && list.length) {
         const j = st.draw
-        const covered = !!j && j.state !== 'stopped' && list.every(x => j.shots[x.key]?.look === x.look)
-        const onDisk = list.every(x => { const v = st.drawn[x.key]; return !!v && v.of > 0 && v.drawn >= v.of })
-        if (!covered && !onDisk && f.seen === sig && f.started !== sig) {
+        // Only the shots whose layers have to be drawn: what a mixing dial changes is put together as it plays.
+        const want = list.filter(x => !laid[x.key])
+        const covered = !!j && j.state !== 'stopped' && want.every(x => j.shots[x.key]?.look === x.look)
+        if (want.length && !covered && f.seen === sig && f.started !== sig) {
           f.started = sig
-          void startRender(node.id, dk.clips, dk.styles, null, 'draw')
+          void startRender(node.id, dk.clips, dk.styles, want.map(x => x.key), 'draw')
         }
       }
       f.seen = sig

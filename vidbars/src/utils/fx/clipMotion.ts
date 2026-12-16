@@ -172,6 +172,11 @@ async function renderFrames(key: string, sigHash: string): Promise<{ dir: string
  *  its frames instead of drawing the shot a second time beside it. */
 let rendererHas: (key: string, sigHash: string) => boolean = () => false
 export function setRendererHas(fn: (key: string, sigHash: string) => boolean): void { rendererHas = fn }
+/** Told of a shot whose layers turn out to need drawing after all (utils/lookMix had them as drawn). */
+let onSlowDraw: (key: string) => void = () => {}
+export function setOnSlowDraw(fn: (key: string) => void): void { onSlowDraw = fn }
+/** Layers that are there are read back well within this. */
+const SLOW_MS = 4000
 
 interface Engine {
   key: string
@@ -666,12 +671,13 @@ async function drawLoop(e: Engine): Promise<void> {
       const needs = e.needs
       const same = () => e.gen === gen && engines.get(e.key) === e && e.needs === needs
       let poll = 0
+      const slow = window.setTimeout(() => { if (same()) onSlowDraw(e.key) }, SLOW_MS)
       // Moved on meanwhile: go round again for what is needed now, without sitting the old drawing out.
       await Promise.race([
         warmChain(e.items, { id: e.clip.workerId, start: chunk.lo, count: chunk.hi - chunk.lo }, Math.max(e.clip.w, e.clip.h), drawSideOf(e), same),
         new Promise<void>(r => { poll = window.setInterval(() => { if (!same()) r() }, 100) }),
       ])
-      window.clearInterval(poll)
+      window.clearInterval(poll); window.clearTimeout(slow)
       if (!same()) continue
       if (e.gen !== gen || engines.get(e.key) !== e || !e.clip) return
     }

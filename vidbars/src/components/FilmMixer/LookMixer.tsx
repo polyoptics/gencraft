@@ -532,9 +532,10 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
     if (!moves(c)) return null
     // What the renderer has put on disk for the look the shot wears now counts, engine or none.
     const kept = rv?.drawn[c.key]
+    if (!e && rv?.laid[c.key]) return { drawn: 1, of: 1 }
     if (!e) return kept ? { ...kept, ...(jobShot(c)?.state === 'failed' ? { error: jobShot(c)!.error ?? 'could not be drawn' } : {}) } : null
     const of = Math.max(0, e.end - e.first) || kept?.of || 0
-    return { drawn: Math.max(e.drawn, kept?.drawn ?? 0), of, ...(e.error ? { error: e.error } : {}) }
+    return { drawn: rv?.laid[c.key] ? of : Math.max(e.drawn, kept?.drawn ?? 0), of, ...(e.error ? { error: e.error } : {}) }
   }
   const movers = clips.filter(moves)
   // How full a shot's thumbnail is (0 dim, 1 lit: Brian 2026-12-14, "the icons
@@ -610,6 +611,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
   const len = m ? Math.max(1, m.end - m.first) : 1
   const moving = !!(m && clip && moves(clip))
   /** The frame on show, from the shot's first. */
+  const drawnHere = clip && rv?.laid[clip.key] ? len : m?.drawn ?? 0
   /** Its own frames are up (not the one still frame). */
   const up = !!m && m.engaged && motionHolds(curKey)
   const at = m ? (up ? m.frame - m.first : Math.round(stillAt * Math.max(0, len - 1))) : 0
@@ -978,7 +980,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
               style={{ flex: 1, height: 22, background: C.panel2, borderRadius: 3, position: 'relative', overflow: 'hidden', cursor: m ? 'pointer' : 'default', touchAction: 'none' }}>
               {moving && inAt > 0 && <div data-look-mixer-out-of-range style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${(inAt / len) * 100}%`, background: 'repeating-linear-gradient(45deg, rgba(0,0,0,.55) 0 4px, rgba(0,0,0,.25) 4px 8px)', zIndex: 2, pointerEvents: 'none' }} />}
               {moving && outAt < len - 1 && <div data-look-mixer-out-of-range style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: `${((len - 1 - outAt) / len) * 100}%`, background: 'repeating-linear-gradient(45deg, rgba(0,0,0,.55) 0 4px, rgba(0,0,0,.25) 4px 8px)', zIndex: 2, pointerEvents: 'none' }} />}
-              {m && <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${(m.drawn / len) * 100}%`, background: 'rgba(120,175,255,0.32)' }} />}
+              {m && <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${(drawnHere / len) * 100}%`, background: 'rgba(120,175,255,0.32)' }} />}
               {m && <div data-look-mixer-playhead style={{ position: 'absolute', top: 0, bottom: 0, left: `calc(${(len > 1 ? at / (len - 1) : 0) * 100}% - ${len > 1 ? (at / (len - 1)) * 3 : 0}px)`, width: 3, background: '#fff', boxShadow: '0 0 0 1px rgba(0,0,0,.6)', zIndex: 3, pointerEvents: 'none' }} />}
             </div>
             <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, width: 96, textAlign: 'right' }}>{m && clip && moves(clip) ? `${at + 1} / ${len}` : 'still'}</span>
@@ -994,7 +996,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
             <span style={{ flex: 1 }} />
             <button data-look-mixer-draw style={lit(!!m?.drawAll)} disabled={!m}
               title="Draw every frame of the selected shots through their looks, in the background, so they play smoothly"
-              onClick={() => drawShots(clips.filter(c => selected.has(c.key)), !m?.drawAll)}>{m && m.drawn >= len ? 'Drawn' : 'Draw'}</button>
+              onClick={() => drawShots(clips.filter(c => selected.has(c.key)), !m?.drawAll)}>{m && drawnHere >= len ? 'Drawn' : 'Draw'}</button>
             <button data-look-mixer-draw-all style={lit(drawingAll || (movers.length > 0 && readyCount >= movers.length))} disabled={!movers.length}
               title={`Draw every shot through its look ahead of time, so each plays at once and its mixing dials are live. ${viaRenderer ? 'The drawing is done by a renderer of its own, two shots at a time: VidBars can be closed meanwhile, a stuck shot is set aside and tried again, and it goes on from where it stopped. ' : ''}A shot takes many minutes the first time; what is drawn is kept. ${readyCount} of ${movers.length} shots are ready. Click again to stop`}
               onClick={() => drawShots(clips, !drawingAll)}>{readyCount >= movers.length && movers.length ? 'All drawn' : drawingAll ? `Drawing ${readyCount}/${movers.length}` : `Draw all shots ${readyCount}/${movers.length}`}</button>
