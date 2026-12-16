@@ -6,10 +6,10 @@ import { useUndoCoordinator } from '../../store/undoCoordinator'
 import { useResolvedMedia } from '../../utils/useResolvedMedia'
 import type { DockedClip } from '../../utils/filmShots'
 import { CanvasMirror } from '../UI/CanvasMirror'
-import { EFFECTS, effectParams, knownKind, type ParamDef } from '../../utils/fx/effects'
+import { EFFECTS, effectParams, hexOf, knownKind, type ParamDef } from '../../utils/fx/effects'
 import { runChain, type ChainItem } from '../../utils/fx/chain'
 import { dialRedraws, useAuxStore } from '../../utils/fx/aiEffects'
-import { MOTION_SIDE, clipStill, motionAttach, motionFrameAt, motionHolds, motionPlay, motionRange, motionRest, motionSeek, motionStale, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
+import { MOTION_SIDE, clipStill, figureSpread, motionAttach, motionFrameAt, motionHolds, motionPlay, motionRange, motionRest, motionSeek, motionStale, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
 import { makeClip } from '../../utils/fx/clipRun'
 import { saveCanvasImage } from '../../utils/saveImage'
 import { diskFileUrl } from '../../utils/diskUrl'
@@ -595,7 +595,46 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
   const [panelW, setPanelW] = useState<number | null>(() => { try { return Number(localStorage.getItem(panelStore)) || null } catch { return null } })
   const keepPanelW = (w: number | null) => { setPanelW(w); try { if (w) localStorage.setItem(panelStore, String(w)); else localStorage.removeItem(panelStore) } catch { /* private window */ } }
   const dialsOf = (r: { effect: string }) => { const kind = EFFECTS[knownKind(r.effect as never)].kind; return kind === 'depth' ? [] : EFFECTS[kind].params.filter(p => !dialRedraws(kind, p.key)) }
-  const tall = 290 + rows.reduce((a, r) => { const n = dialsOf(r).length; return n ? a + 32 + n * 24 : a }, 0)
+  /** The look's own cards behind the film mixer's groups (its names and order: Background, Figure shading, Figure
+   *  outlines...), whichever of them the look has. What no group claims is listed under its card, as before. */
+  const groups = useMemo(() => {
+    type R = (typeof rows)[number]
+    const of = (kind: string, where?: number): R | undefined => rows.find(r => r.effect === kind && (where === undefined || Math.round(effectParams(r.effect, r.params).where) === where))
+    const shade = of('shademix'), line = of('linemix')
+    const set: { title: string; hint?: string; figure?: boolean; items: [R | undefined, string, string][] }[] = [
+      { title: 'Background', items: [[shade, 'bg', 'Hatch lines'], [of('stipple', 1), 'strength', 'Stipple'], [of('halftoneshade', 1), 'strength', 'Halftone']] },
+      { title: 'Figure shading', figure: true, items: [[shade, 'hatch', 'Hatch lines'], [of('stipple', 0), 'strength', 'Stipple'], [of('halftoneshade', 0), 'strength', 'Halftone']] },
+      { title: 'Figure outlines', figure: true, items: [[line, 'outline', 'Outline'], [line, 'outline_size', 'Outline thickness'], [line, 'inside', 'Inside lines'], [line, 'strength', 'All lines'], [line, 'ink', 'Ink'], [line, 'pencil', 'Red pencil']] },
+      { title: 'Outline colour', figure: true, items: [[line, 'ink_colour', 'Ink colour'], [line, 'pencil_colour', 'Pencil colour'], [line, 'tint', 'Ink to colour under it'], [line, 'tint_value', 'Shade brightness']] },
+      { title: 'Line weight', hint: 'thinner to bolder', items: [[shade, 'bg_weight', 'Background hatch'], [shade, 'hatch_weight', 'Figure hatch'], [line, 'weight', 'Outlines']] },
+      { title: 'Ink darkness', hint: 'lighter to darker', items: [[shade, 'bg_dark', 'Background hatch'], [shade, 'hatch_dark', 'Figure hatch'], [line, 'dark', 'Outlines']] },
+      { title: 'White highlight marks', items: [[shade, 'light', 'Hatching'], [line, 'light', 'Outlines']] },
+      { title: 'See one layer alone', items: [[of('bghatch'), 'show', 'Background hatch'], [of('stipple', 1), 'show', 'Background stipple'], [of('halftoneshade', 1), 'show', 'Background halftone'],
+        [of('formhatch'), 'show', 'Figure hatch'], [of('stipple', 0), 'show', 'Figure stipple'], [of('halftoneshade', 0), 'show', 'Figure halftone'], [of('filmline'), 'show', 'Outlines'], [of('segment'), 'cut', 'Cut the figure out']] },
+    ]
+    const taken = new Set<string>()
+    const out = set.map(g => ({ ...g, items: g.items.flatMap(([r, key, label]) => {
+      const p = r && EFFECTS[knownKind(r.effect)].params.find(x => x.key === key)
+      if (!r || !p) return []
+      taken.add(`${r.id}|${key}`)
+      return [{ r, p: { ...p, label } }]
+    }) })).filter(g => g.items.length)
+    return { out, taken }
+  }, [rows])
+  /** The settings no group shows. (Shading mix's two strengths over both stipples and both halftones only where they are used.) */
+  const restOf = (r: (typeof rows)[number]) => dialsOf(r).filter(p => !groups.taken.has(`${r.id}|${p.key}`) && !(r.effect === 'shademix' && (p.key === 'stipple' || p.key === 'halftone') && effectParams('shademix', r.params)[p.key] === 1))
+  // Whether the look's figure was found in this shot: without it nothing under Figure changes the picture.
+  const [spread, setSpread] = useState<{ key: string; v: number | null }>({ key: '', v: null })
+  const drawnKey = clip && m ? `${curKey}|${(current?.id ?? '')}|${rv?.looks[clip.key] ?? ''}|${m.drawn >= (m.end - m.first) || !!rv?.laid[clip.key]}` : ''
+  useEffect(() => {
+    if (!drawnKey) return
+    let on = true
+    const t = window.setTimeout(() => { void figureSpread(curKey).then(v => { if (on) setSpread({ key: curKey, v }) }, () => {}) }, 500)
+    return () => { on = false; window.clearTimeout(t) }
+  }, [drawnKey, curKey])
+  const figureName = rows.find(r => r.effect === 'segment')?.text?.trim() ?? ''
+  const found = spread.key === curKey ? spread.v : null
+  const tall = 290 + groups.out.reduce((a, g) => a + 32 + g.items.length * 24, 0) + rows.reduce((a, r) => { const n = restOf(r).length; return n ? a + 32 + n * 24 : a }, 0)
   const wanted = Math.max(1, Math.ceil(tall / Math.max(200, H - 240)))
   const asideW = Math.round(Math.max(ASIDE_MIN, Math.min(W - STAGE_MIN, panelW ?? ASIDE + ASIDE_MORE * Math.max(0, Math.min(wanted - 1, Math.floor((W - STAGE_EASY - ASIDE) / ASIDE_MORE))))))
   const columns = Math.max(1, Math.min(wanted, 1 + Math.floor((asideW - ASIDE + 40) / ASIDE_MORE)))
@@ -1114,12 +1153,30 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
           })()}
           {!look && <div style={{ color: C.dim }}>No look on this shot yet.</div>}
           {ownDrawing.length > 0 && <div data-look-mixer-own-drawing title="Set on this shot before. Discard changes puts the look's own back" style={{ color: C.dim, fontSize: 12, marginBottom: 6 }}>Drawn its own way here: {ownDrawing.join(', ')}</div>}
+          {found !== null && found < 0.95 && (
+            <div data-look-mixer-no-figure style={{ color: C.warn, fontSize: 12, lineHeight: '16px', marginBottom: 6, breakInside: 'avoid' }}>
+              {found === 0 ? `No figure was found in this shot${figureName ? ` (it looks for "${figureName}")` : ''}. The figure settings have nothing to change here.` : `The figure was found in about ${Math.max(1, Math.round(found * 100))}% of this shot. The figure settings change nothing in the rest.`}
+            </div>
+          )}
+          {groups.out.map(g => (
+            <div key={g.title} data-look-mixer-effect={g.title} style={{ marginBottom: 4 }}>
+              <div style={{ color: '#9fc3dc', fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', padding: '4px 0 2px', lineHeight: '16px', breakAfter: 'avoid' }}>{g.title}{g.hint && <span style={{ color: C.dim, textTransform: 'none', letterSpacing: 0 }}> · {g.hint}</span>}</div>
+              {g.items.map(({ r, p }) => {
+                const vals = effectParams(r.effect, r.params)
+                const line = { p, v: vals[p.key], changed: tweaked(r.id, p.key), onStart: checkpoint, onReset: () => resetParam(r.id, p.key), idle: r.off ? 'off in this look' : idleWhy(r.effect, p.key, rows) }
+                return p.colour
+                  // An ink colour is seen only where the ink does not take the colour under it: picking one turns that off.
+                  ? <Swatch key={`${r.id}|${p.key}`} {...line} onChange={v => { setShowB(false); setShotTweak(nodeId, selected, r.id, { params: p.key === 'ink_colour' && vals.tint > 0 ? { ink_colour: v, tint: 0 } : { [p.key]: v } }) }} />
+                  : <Slider key={`${r.id}|${p.key}`} {...line} onChange={v => setTweak(r.id, { key: p.key, v })} />
+              })}
+            </div>
+          ))}
           {rows.map(r => {
             const def = EFFECTS[knownKind(r.effect)]
             const vals = effectParams(def.kind, r.params)
             // Only what changes the picture at once (Brian 2026-12-15): how a layer is DRAWN belongs to the look, set
             // on its loop strip. (Depth only guides a hatch's drawing.)
-            const dials = dialsOf(r)
+            const dials = restOf(r)
             if (!dials.length) return null
             return (
               <div key={r.id} data-look-mixer-effect={def.label} style={{ marginBottom: 4, marginLeft: r.depth * 10, opacity: r.off ? 0.45 : 1 }}>
@@ -1163,6 +1220,20 @@ const idleWhy = (kind: string, key: string, rows: { effect: string; off?: boolea
   const need = kind === 'linemix' ? 'filmline' : kind !== 'shademix' ? '' : key.startsWith('hatch') ? 'formhatch' : key.startsWith('bg') ? 'bghatch' : key === 'stipple' ? 'stipple' : key === 'halftone' ? 'halftoneshade' : ''
   return need && !rows.some(r => r.effect === need && !r.off) ? `no ${EFFECTS[knownKind(need as never)].label} in this look` : ''
 }
+
+/** A colour setting: a swatch that opens the colour picker. */
+const Swatch: React.FC<{ p: ParamDef; v: number; changed: boolean; idle: string; onStart: () => void; onChange: (v: number) => void; onReset: () => void }> = ({ p, v, changed, idle, onStart, onChange, onReset }) => (
+  <div data-look-mixer-param={p.label} style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr) 14px', gap: '0 6px', alignItems: 'center', minHeight: 24, breakInside: 'avoid', fontSize: 12, opacity: idle ? 0.5 : 1 }}>
+    <span onDoubleClick={onReset} title="Double-click: back to the look's own colour" style={{ color: changed ? C.sel : C.text, userSelect: 'none', whiteSpace: 'nowrap' }}>{p.label}</span>
+    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <input type="color" value={`#${hexOf(v)}`} onPointerDown={onStart} onChange={e => onChange(parseInt(e.target.value.slice(1), 16))}
+        style={{ width: 56, height: 20, padding: 0, border: `1px solid ${C.line}`, borderRadius: 3, background: 'none', cursor: 'pointer' }} />
+      <span style={{ color: C.dim, fontFamily: 'ui-monospace, monospace' }}>{v === p.default ? 'as drawn' : `#${hexOf(v)}`}</span>
+    </span>
+    <span title="Back to the look's own colour" onClick={onReset} style={{ cursor: 'pointer', color: changed ? C.text : C.line }}>↺</span>
+    {idle && <span style={{ gridColumn: '1 / 4', color: C.warn, fontSize: 11, lineHeight: '14px' }}>{idle}</span>}
+  </div>
+)
 
 const Slider: React.FC<{ p: ParamDef; v: number; changed: boolean; idle: string; onStart: () => void; onChange: (v: number) => void; onReset: () => void }> = ({ p, v, changed, idle, onStart, onChange, onReset }) => {
   const [typed, setTyped] = useState<string | null>(null)

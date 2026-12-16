@@ -95,6 +95,10 @@ const HELP: Partial<Record<EffectKind, Record<string, string>>> = {
   linemix: {
     strength: 'How strongly all the lines of the Film outline before this card show. 0 hides them, 1 is as drawn. Changes at once, nothing is redrawn.',
     inside: 'How strongly the lines inside the body show, beside the outline round it: a share of the line strength. 1 is the same as the outline, above brings the inside lines up, 0 leaves only the outline.',
+    outline: 'How strongly the outline round the figure shows, beside the lines inside it: a share of the line strength. 0 leaves only the inside lines.',
+    outline_size: 'Makes the outline round the figure thicker (above 0) or thinner (below 0), in pixels of the drawing. Changes at once, nothing is redrawn.',
+    pencil_colour: 'The colour of the pencil strokes, as one number (0xRRGGBB). 13123626 is the red they are drawn in.',
+    ink_colour: 'The colour of the ink lines, as one number (0xRRGGBB). 854794 is as drawn. Ink to colour at 1 covers it.',
     pencil: 'How strongly the red pencil layer shows. 0 hides it, 1 is as drawn.',
     ink: 'How strongly the black ink layers (outline and inside lines) show. 0 hides them, 1 is as drawn.',
     weight: 'Makes the lines thicker or thinner without redrawing. 1 is as drawn.',

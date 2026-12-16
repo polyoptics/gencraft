@@ -24,6 +24,8 @@ export interface ParamDef {
   key: string; label: string; min: number; max: number; step: number; default: number
   /** A name per step, shown instead of the number (a choice, not an amount). */
   names?: string[]
+  /** A colour, as one number (0xRRGGBB): picked, not slid. Its default means 'as drawn'. */
+  colour?: true
 }
 
 export interface EffectDef {
@@ -124,7 +126,24 @@ function blurTimes(e: FxEngine, src: Tex, spread: number, times: number): Tex {
 }
 
 /** '0d0b0a' -> [r, g, b] in 0..1. */
+export const hexOf = (v: number) => Math.round(v).toString(16).padStart(6, '0')
 const hexRgb = (h: string) => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255)
+
+/** The film outline's own pencil and ink (look_hybrid_colerase.py): a colour left at these is the drawing's.  */
+export const PENCIL_DRAWN = 0xc8402a, INK_DRAWN = 0x0d0b0a
+
+/** An outline `px` thicker (or, below 0, thinner) across, in pixels of the drawing (1400 on its long edge), or null
+ *  for as drawn. Strokes finer than what is taken off stay, so a thin line does not break up. */
+function resized(e: FxEngine, line: Tex, w: number, h: number, px: number): Tex | null {
+  if (Math.abs(px) < 0.05) return null
+  const k = Math.abs(px) / 2 / 1400 * Math.max(w, h)
+  const by = (src: Tex, how: number, grow = 1) => e.pass('morph', e.target(w, h), { src, was: src, grown: src, r: [k * grow / w, k * grow / h], how })
+  if (px > 0) return by(line, 1)
+  const thin = by(line, 0), grown = by(thin, 1, 1.3)
+  const out = e.pass('morph', e.target(w, h), { src: thin, was: line, grown, r: [0, 0], how: 2 })
+  e.release(thin); e.release(grown)
+  return out
+}
 
 /** A hatch card's layers (aux.hatch) over `src`, or on white (Show:
  *  Alone); the picture unchanged while they are being made. */
@@ -162,7 +181,7 @@ function lookDef(kind: EffectKind, label: string, glyph: string, color: string, 
   return {
     kind, label, glyph, color, blurb,
     needs: background ? ['depth', 'look'] : ['depth', 'mask', 'look'],
-    params: [{ ...P('show', 'Show', 0, 1, 1, 0), names: ['Over picture', 'Alone'] }, P('strength', 'Strength', 0, 2, 0.01, 1), ...dials],
+    params: [{ ...P('show', 'Show', 0, 1, 1, 0), names: ['Over picture', 'Alone'] }, P('strength', 'Strength', 0, 2.5, 0.01, 1), ...dials],
     run(e, src, p, _o, aux) { return lookComp(e, src, p, aux) },
   }
 }
@@ -393,14 +412,16 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
       // Ink to colour needs the colour under the line, blurred (the look's
       // interior-ink deep shade).
       const under = m.tint > 0 ? blurTimes(e, src, 1.5, 2) : null
+      const sil = resized(e, L.outline, src.w, src.h, m.outline_size ?? 0)
       const out = e.pass('lineComp', e.target(src.w, src.h), {
-        src, under: under ?? src, sil: L.outline, ink: L.inside, pap: L.paper, pen: L.pencil,
-        inkC: hexRgb(L.colors.ink), papC: hexRgb(L.colors.paper), hue: hexRgb(L.colors.pencil), graph: hexRgb(L.colors.graphite),
+        src, under: under ?? src, sil: sil ?? L.outline, ink: L.inside, pap: L.paper, pen: L.pencil,
+        inkC: hexRgb((m.ink_colour ?? INK_DRAWN) === INK_DRAWN ? L.colors.ink : hexOf(m.ink_colour)), papC: hexRgb(L.colors.paper),
+        hue: hexRgb((m.pencil_colour ?? PENCIL_DRAWN) === PENCIL_DRAWN ? L.colors.pencil : hexOf(m.pencil_colour)), graph: hexRgb(L.colors.graphite),
         cs: L.colors.pencil_tint, show: Math.round(p.show),
-        strength: m.strength, insideK: m.inside ?? 1, pencilK: m.pencil, inkK: m.ink, curve: 1 / Math.max(0.25, m.weight),
+        strength: m.strength, outlineK: m.outline ?? 1, insideK: m.inside ?? 1, pencilK: m.pencil, inkK: m.ink, curve: 1 / Math.max(0.25, m.weight),
         dark: m.dark, tintAmt: m.tint, tintValue: m.tint_value ?? 0.45, light: m.light,
       })
-      e.release(under)
+      e.release(under); e.release(sil)
       return out
     },
   },
@@ -416,11 +437,13 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
       // The mixer's "inside lines" beside its "outline" (mixer_bake interior /
       // subject): the lines inside the body, as a share of the line strength.
       P('inside', 'Inside lines', 0, 4, 0.01, 1),
-      P('pencil', 'Pencil', 0, 2, 0.01, 1), P('ink', 'Ink', 0, 2, 0.01, 1),
+      P('outline', 'Outline', 0, 4, 0.01, 1), P('outline_size', 'Outline thickness', -8, 8, 0.1, 0),
+      P('pencil', 'Pencil', 0, 3, 0.01, 1), P('ink', 'Ink', 0, 3, 0.01, 1),
+      { ...P('pencil_colour', 'Pencil colour', 0, 0xffffff, 1, PENCIL_DRAWN), colour: true }, { ...P('ink_colour', 'Ink colour', 0, 0xffffff, 1, INK_DRAWN), colour: true },
       P('weight', 'Line weight', 0.25, 4, 0.01, 1), P('dark', 'Ink darkness', -1, 1, 0.01, 0),
       // The mixer's "shade brightness" (mixer_bake tint_value) rides with Ink to colour.
       P('tint', 'Ink to colour', 0, 1, 0.01, 0), P('tint_value', 'Colour brightness', 0.05, 1, 0.01, 0.45),
-      P('light', 'Highlights', 0, 2, 0.01, 1),
+      P('light', 'Highlights', 0, 3, 0.01, 1),
     ],
     run(e, src) { return e.pass('copy', e.target(src.w, src.h), { src }) },
   },
@@ -474,10 +497,10 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
     blurb: 'Mixes the hatching live',
     needs: ['hatch'],
     params: [
-      P('hatch', 'Figure shading', 0, 2, 0.01, 1), P('bg', 'Back shading', 0, 2, 0.01, 1),
+      P('hatch', 'Figure shading', 0, 2, 0.01, 1), P('bg', 'Back shading', 0, 2.5, 0.01, 1),
       P('hatch_weight', 'Figure weight', 0.25, 4, 0.01, 1), P('bg_weight', 'Back weight', 0.25, 4, 0.01, 1),
       P('hatch_dark', 'Figure ink', -1, 1, 0.01, 0), P('bg_dark', 'Back ink', -1, 1, 0.01, 0),
-      P('light', 'Highlights', 0, 2, 0.01, 1),
+      P('light', 'Highlights', 0, 3, 0.01, 1),
       // The Stipple and Halftone cards before it: their strength.
       P('stipple', 'Stipple', 0, 2, 0.01, 1), P('halftone', 'Halftone', 0, 2, 0.01, 1),
     ],

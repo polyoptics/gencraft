@@ -256,12 +256,12 @@ const FRAG: Record<string, string> = {
     uniform sampler2D src; uniform sampler2D under; uniform sampler2D sil; uniform sampler2D ink;
     uniform sampler2D pap; uniform sampler2D pen;
     uniform vec3 inkC; uniform vec3 papC; uniform vec3 hue; uniform vec3 graph; uniform float cs; uniform float show;
-    uniform float strength; uniform float insideK; uniform float pencilK; uniform float inkK; uniform float curve;
+    uniform float strength; uniform float outlineK; uniform float insideK; uniform float pencilK; uniform float inkK; uniform float curve;
     uniform float dark; uniform float tintAmt; uniform float tintValue; uniform float light;
     void main() {
       float s = pow(texture(sil, uv).r, curve), a = pow(texture(ink, uv).r, curve);
       float p = pow(texture(pap, uv).r, curve), q = pow(texture(pen, uv).r, curve);
-      s = clamp(s * inkK * strength, 0.0, 1.0); a = clamp(a * inkK * strength * insideK, 0.0, 1.0);
+      s = clamp(s * inkK * strength * outlineK, 0.0, 1.0); a = clamp(a * inkK * strength * insideK, 0.0, 1.0);
       p = clamp(p * inkK * light * strength, 0.0, 1.0); q = clamp(q * pencilK * strength, 0.0, 1.0);
       vec3 ic = dark > 0.0 ? inkC * (1.0 - dark) : inkC + (1.0 - inkC) * (-dark);
       if (tintAmt > 0.0) {
@@ -275,6 +275,22 @@ const FRAG: Record<string, string> = {
       if (show < 0.5 || (show > 1.5 && show < 2.5)) c = mix(c, ic, a);
       if (show < 1.5) c = mix(c, ic, s);
       o = vec4(c, 1.0);
+    }`,
+
+  // The outline made thicker or thinner from its drawn alpha (no new drawing). how 0: the least (thinner) and 1: the
+  // most (thicker) of the alpha within `r` (uv). 2: the thinned line (src), with the strokes too fine to thin kept as
+  // they were: what is in the drawing (was) but not in the thinned line grown back (grown).
+  morph: `
+    uniform sampler2D src; uniform sampler2D was; uniform sampler2D grown; uniform vec2 r; uniform float how;
+    void main() {
+      float v = texture(src, uv).r;
+      if (how > 1.5) { float w = texture(was, uv).r; v = max(v, w * (1.0 - smoothstep(0.0, 0.35, texture(grown, uv).r))); }
+      else for (int i = 0; i < 16; i++) {
+        float t = float(i) * 0.39269908; vec2 d = vec2(cos(t), sin(t)) * r;
+        float a = texture(src, uv + d).r, b = texture(src, uv + d * 0.5).r;
+        v = how < 0.5 ? min(v, min(a, b)) : max(v, max(a, b));
+      }
+      o = vec4(vec3(v), 1.0);
     }`,
 
   // A hatch look's layers over the picture, as the looks composite them

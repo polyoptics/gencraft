@@ -29,7 +29,7 @@ import { clipChunkError, setClipChunk, stripNeedsAux } from './aiEffects'
 import { clipChunks, openClip, type ClipChunkPlan, type OpenClip } from './clipSource'
 import { clipLane, clipLaneWaiting } from './clipRun'
 import { diskFileUrl } from '../diskUrl'
-import { clipDrawSide } from './aiEffects'
+import { clipDrawSide, heldRequests, keptFiles } from './aiEffects'
 import { drawAheadOne, heldDraw, heldHas, heldLacks, heldSide, heldStale, holdFine, holdFrame, stackOnce, type HoldOf } from './heldFrames'
 
 /** The long edge a played frame is composited at. */
@@ -172,6 +172,37 @@ async function renderFrames(key: string, sigHash: string): Promise<{ dir: string
  *  its frames instead of drawing the shot a second time beside it. */
 let rendererHas: (key: string, sigHash: string) => boolean = () => false
 export function setRendererHas(fn: (key: string, sigHash: string) => boolean): void { rendererHas = fn }
+/** In how much of a shot the look's figure shading has anything to work on: 0 (the figure was never found) to 1, from a
+ *  dozen of its drawn frames. Null while that is not drawn, or when the look has no figure hatching. */
+export async function figureSpread(key: string): Promise<number | null> {
+  const e = engines.get(key)
+  const clip = e?.clip
+  if (!e || !clip?.workerId) return null
+  const job = heldRequests(e.items.slice(1).filter((x): x is Extract<ChainItem, { kind: 'effect' }> => x.kind === 'effect'), clipDrawSide(Math.max(clip.w, clip.h), drawSideOf(e))).list.find(x => x.job.op === 'formhatch')?.job
+  if (!job) return null
+  let seen = 0, with_ = 0
+  const c = document.createElement('canvas')
+  const g = c.getContext('2d', { willReadFrequently: true })!
+  c.width = 160; c.height = 90
+  const gap = Math.max(1, Math.floor((clip.end - clip.first) / 12))
+  for (const ch of clipChunks(clip.first, clip.end, clip.n)) {
+    const got = await keptFiles(job, { id: clip.workerId, start: ch.lo, count: ch.hi - ch.lo })
+    if (!got) return null
+    for (let f = ch.start; f < ch.start + ch.count; f += gap) {
+      const p = got.files[f - ch.lo]?.a
+      if (!p) return null
+      const bmp = await fetch(diskFileUrl(p)).then(r => r.blob()).then(b => createImageBitmap(b, { resizeWidth: 160, resizeHeight: 90, resizeQuality: 'medium' })).catch(() => null)
+      if (!bmp) return null
+      g.drawImage(bmp, 0, 0); bmp.close()
+      const d = g.getImageData(0, 0, 160, 90).data
+      let n = 0
+      for (let i = 0; i < d.length; i += 4) if (d[i] > 10) n++
+      seen++; if (n > 3) with_++
+    }
+  }
+  return seen ? with_ / seen : null
+}
+
 /** Told of a shot whose layers turn out to need drawing after all (utils/lookMix had them as drawn). */
 let onSlowDraw: (key: string) => void = () => {}
 export function setOnSlowDraw(fn: (key: string) => void): void { onSlowDraw = fn }
