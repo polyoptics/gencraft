@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectGroup } from '../../store/boardsStore'
+import { useCanvasStore } from '../../store/canvasStore'
 import { useFreeNodeStore, type FreeNodeData } from '../../store/freeNodeStore'
 import { useUndoCoordinator } from '../../store/undoCoordinator'
 import { useResolvedMedia } from '../../utils/useResolvedMedia'
@@ -41,8 +42,8 @@ import { type MixView, copyShotTo, keepForShots, sameChange, shotChanged, shotUn
  *  Laid out at the mixer page's own size and scaled as one, like the film's
  *  mixer, so nothing in it reflows as the node is zoomed or resized. */
 
-const W = 1240, H = 838
-const ASIDE = 340
+/** The side panel: one column of settings, each further one, and the least the picture keeps. */
+const ASIDE = 340, ASIDE_MORE = 308, ASIDE_MIN = 280, STAGE_MIN = 420, STAGE_EASY = 860
 /** How long a still holds when the deck plays through. */
 const STILL_HOLD_S = 2
 /** A bake renders at up to this long edge (a strip Run's own size). */
@@ -141,8 +142,11 @@ const MaskTint: React.FC<{ source: HTMLCanvasElement; style?: React.CSSPropertie
 const FLAGS = ['red', 'amber', 'blue'] as const
 const FLAG_COLOUR: Record<string, string> = { red: '#ff4d4d', amber: '#ffb020', blue: '#4da3ff' }
 
-export function LookMixer({ nodeId, clips, styles, fit, width }: {
+export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
   nodeId: string; clips: DockedClip[]; styles: ProjectGroup[]; fit: number; width: number
+  /** The size it lays itself out at, drawn at `fit`. (Zoomed far out the tool's title bar takes more of its height:
+   *  the picture then gets the width left over.) */
+  W: number; H: number
 }) {
   const shots: Shots = useFreeNodeStore(s => s.nodes[nodeId]?.lookMix?.shots) ?? EMPTY
   const lookColours = useFreeNodeStore(s => s.nodes[nodeId]?.lookMix?.looks?.colours)
@@ -584,6 +588,20 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     return [...((r.text ?? '') !== (was.text ?? '') ? [`finds ${r.text}`] : []),
       ...def.params.filter(p => dialRedraws(def.kind, p.key) && now[p.key] !== then[p.key]).map(p => `${p.label} ${p.names?.[Math.round((now[p.key] - p.min) / p.step)] ?? +now[p.key].toFixed(2)}`)]
   })
+  // The settings stand in as many columns as it takes to show them all at once. The panel takes the width for that by
+  // itself while the picture keeps plenty; its left edge drags it to any width (double-click: by itself again).
+  const panelStore = `vidbars.lookMix.panel.${nodeId}`
+  const [panelW, setPanelW] = useState<number | null>(() => { try { return Number(localStorage.getItem(panelStore)) || null } catch { return null } })
+  const keepPanelW = (w: number | null) => { setPanelW(w); try { if (w) localStorage.setItem(panelStore, String(w)); else localStorage.removeItem(panelStore) } catch { /* private window */ } }
+  const dialsOf = (r: { effect: string }) => { const kind = EFFECTS[knownKind(r.effect as never)].kind; return kind === 'depth' ? [] : EFFECTS[kind].params.filter(p => !dialRedraws(kind, p.key)) }
+  const tall = 290 + rows.reduce((a, r) => { const n = dialsOf(r).length; return n ? a + 32 + n * 24 : a }, 0)
+  const wanted = Math.max(1, Math.ceil(tall / Math.max(200, H - 240)))
+  const asideW = Math.round(Math.max(ASIDE_MIN, Math.min(W - STAGE_MIN, panelW ?? ASIDE + ASIDE_MORE * Math.max(0, Math.min(wanted - 1, Math.floor((W - STAGE_EASY - ASIDE) / ASIDE_MORE))))))
+  const columns = Math.max(1, Math.min(wanted, 1 + Math.floor((asideW - ASIDE + 40) / ASIDE_MORE)))
+  // The tool's resize edge (9 screen pixels, FreeNode edgeZone) and corner (40), in this layout's units.
+  const pinScale = useFreeNodeStore(s => s.nodes[nodeId]?.pin?.scale)
+  const edgeU = useCanvasStore(s => Math.min(40, Math.ceil(9 / ((pinScale ?? s.zoom) * fit)) + 1))
+  const gripU = Math.round(edgeU * (40 / 9)) - edgeU
   const usedBy = (id: string) => clips.filter(c => (styleFor(c)?.id) === id).length
   // Each look its own colour along the film: a card coloured by hand keeps
   // its colour; Style cards in their type's colour take one each from the
@@ -811,8 +829,8 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
     <div data-look-mixer="" onPointerDown={e => e.stopPropagation()} onPointerEnter={() => { over.current = true }} onPointerLeave={() => { over.current = false }}
       style={{ position: 'absolute', inset: 0, overflow: 'hidden', background: C.bg }}>
       <div style={{
-        position: 'absolute', top: 0, left: (width - W * fit) / 2, width: W, height: H, transform: `scale(${fit})`, transformOrigin: '0 0',
-        display: 'grid', gridTemplateColumns: `1fr ${ASIDE}px`, gridTemplateRows: 'auto auto 1fr', color: C.text,
+        position: 'absolute', top: 0, left: 0, width: Math.max(W, width / fit), height: H, transform: `scale(${fit})`, transformOrigin: '0 0',
+        display: 'grid', gridTemplateColumns: `minmax(0, 1fr) ${asideW}px`, gridTemplateRows: 'auto auto minmax(0, 1fr)', color: C.text,
         fontFamily: 'system-ui, sans-serif', fontSize: 13,
       }}>
         {/* ── Header: bake ── */}
@@ -868,7 +886,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
             @keyframes lmx-wait { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
             @keyframes lmx-flash { 0% { opacity: 0.85; } 100% { opacity: 0; } }
           `}</style>
-          <div style={{ display: 'flex', gap: 4, overflowX: 'auto', paddingBottom: 4 }}>
+          <div data-look-mixer-tiles data-wheel-own="" className="lmx-scroll" onWheel={e => { e.stopPropagation(); if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY }} style={{ display: 'flex', gap: 4, overflowX: 'auto', paddingBottom: 4 }}>
             {clips.map((c, k) => (
               <Tile key={c.key} clip={c} on={k === i} picked={selected.has(c.key)} colour={colourOf(styleFor(c))}
                 drop={dropLook(c)} changed={shotUndecided(shots, styles, c.key) ? 'open' : shotChanged(shots, styles, c.key) ? 'own' : ''} flag={flagOf(c)} note={shots[c.key]?.note} ready={drawnOf(c)} fill={fillOf(c)} onClick={e => pick(k, e)} />
@@ -1024,7 +1042,22 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
         </section>
 
         {/* ── The side panel: the shot's look and its settings ── */}
-        <aside data-look-mixer-panel style={{ borderLeft: `1px solid ${C.line}`, background: C.panel, overflowY: 'auto', padding: '8px 12px', minHeight: 0 }}>
+        <div style={{ position: 'relative', minWidth: 0, minHeight: 0, background: C.panel }}>
+        <div data-look-mixer-divider title="Drag: a wider or narrower panel. Double-click: its own width again" onDoubleClick={() => keepPanelW(null)}
+          onPointerDown={e => {
+            if (e.button !== 0) return
+            const el = e.currentTarget, x0 = e.clientX, k = el.parentElement!.getBoundingClientRect().width / asideW
+            let moved = false
+            el.setPointerCapture(e.pointerId)
+            const go = (ev: PointerEvent) => { if (!moved && Math.abs(ev.clientX - x0) < 3) return; moved = true; keepPanelW(Math.max(ASIDE_MIN, Math.min(W - STAGE_MIN, asideW - (ev.clientX - x0) / k))) }
+            const end = () => { el.removeEventListener('pointermove', go); el.removeEventListener('pointerup', end); el.removeEventListener('pointercancel', end) }
+            el.addEventListener('pointermove', go); el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end)
+          }}
+          style={{ position: 'absolute', left: -4, top: 0, bottom: 0, width: 9, cursor: 'ew-resize', zIndex: 2, touchAction: 'none' }} />
+        {/* The tool's own edge (dragged to reshape it) and corner grip lie over its last few screen pixels: the scroll bar stands clear of both. */}
+        <aside data-look-mixer-panel data-wheel-own="" data-columns={columns} className="lmx-scroll" onWheel={e => e.stopPropagation()}
+          style={{ ['--lmx-corner' as string]: `${gripU}px`, position: 'absolute', inset: 0, right: edgeU, borderLeft: `1px solid ${C.line}`, background: C.panel, overflowY: 'auto', padding: '4px 12px' }}>
+        <div style={{ columnCount: columns, columnGap: 20 }}>
           <div style={{ color: C.dim, fontSize: 11, letterSpacing: '.08em' }}>
             {selected.size > 1 ? <>CHANGES GO TO <b style={{ color: C.sel, letterSpacing: 0 }}>{selected.size} SHOTS</b></> : <>SHOT <b style={{ color: C.text, letterSpacing: 0 }}>{clip?.label}</b></>}
           </div>
@@ -1048,7 +1081,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
             ]
             const line = hint || (said && said.of === clip?.key && !undecided ? said.text : undecided ? `Changed from ${name}. Choose what happens to the change` : changedNow ? `Its own settings, based on ${name}` : 'Move a slider to change this shot, then choose what happens to the change')
             return (
-              <div data-look-mixer-choices style={{ marginBottom: 10 }}>
+              <div data-look-mixer-choices style={{ marginBottom: 10, breakInside: 'avoid' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                   {choices.map(x => (
                     <div key={x.id} onPointerEnter={() => setHint(x.why)} onPointerLeave={() => setHint('')}>
@@ -1084,11 +1117,11 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
             const vals = effectParams(def.kind, r.params)
             // Only what changes the picture at once (Brian 2026-12-15): how a layer is DRAWN belongs to the look, set
             // on its loop strip. (Depth only guides a hatch's drawing.)
-            const dials = def.kind === 'depth' ? [] : def.params.filter(p => !dialRedraws(def.kind, p.key))
+            const dials = dialsOf(r)
             if (!dials.length) return null
             return (
-              <div key={r.id} data-look-mixer-effect={def.label} style={{ marginBottom: 10, marginLeft: r.depth * 10, opacity: r.off ? 0.45 : 1 }}>
-                <div style={{ color: def.color, fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', margin: '6px 0 4px' }}>{def.glyph} {def.label}{r.off ? ' (off)' : ''}</div>
+              <div key={r.id} data-look-mixer-effect={def.label} style={{ marginBottom: 4, marginLeft: r.depth * 10, opacity: r.off ? 0.45 : 1 }}>
+                <div style={{ color: def.color, fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', padding: '4px 0 2px', lineHeight: '16px', breakAfter: 'avoid' }}>{def.glyph} {def.label}{r.off ? ' (off)' : ''}</div>
                 {dials.map(p => (
                   <Slider key={p.key} p={p} v={vals[p.key]} changed={tweaked(r.id, p.key)} idle={r.off ? '' : idleWhy(def.kind, p.key, rows)}
                     onStart={checkpoint}
@@ -1098,7 +1131,9 @@ export function LookMixer({ nodeId, clips, styles, fit, width }: {
               </div>
             )
           })}
+        </div>
         </aside>
+        </div>
       </div>
     </div>
   )
@@ -1138,14 +1173,13 @@ const Slider: React.FC<{ p: ParamDef; v: number; changed: boolean; idle: string;
     if (to !== v) { onStart(); onChange(to) }
   }
   return (
-    <div data-look-mixer-param={p.label} style={{ display: 'grid', gridTemplateColumns: '1fr 64px 16px', gap: '2px 6px', alignItems: 'center', padding: '2px 0', opacity: idle ? 0.5 : 1 }}>
-      <span onDoubleClick={onReset} title="Double-click: back to the look's own value" style={{ gridColumn: '1 / 4', color: changed ? C.sel : C.text, userSelect: 'none' }}>{p.label}
-        {idle && <span style={{ color: C.warn, fontSize: 11, marginLeft: 6 }}>{idle}</span>}</span>
+    <div data-look-mixer-param={p.label} style={{ display: 'grid', gridTemplateColumns: `112px minmax(0, 1fr) ${p.names ? 78 : 46}px 14px`, gap: '0 6px', alignItems: 'center', minHeight: 24, breakInside: 'avoid', fontSize: 12, opacity: idle ? 0.5 : 1 }}>
+      <span onDoubleClick={onReset} title="Double-click: back to the look's own value" style={{ color: changed ? C.sel : C.text, userSelect: 'none', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.label}</span>
       {/* Let go, the keys are the player's again: arrows step frames, Ctrl+Z undoes. */}
       <input type="range" min={p.min} max={p.max} step={p.step} value={v}
         onPointerDown={onStart}
         onPointerUp={e => { const el = e.currentTarget; window.setTimeout(() => el.blur(), 0) }}
-        onChange={e => onChange(Number(e.target.value))} style={{ accentColor: C.accent, width: '100%' }} />
+        onChange={e => onChange(Number(e.target.value))} style={{ accentColor: C.accent, width: '100%', margin: 0 }} />
       {p.names ? (
         <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, textAlign: 'right', overflow: 'hidden', whiteSpace: 'nowrap' }}>{p.names[Math.round((v - p.min) / p.step)] ?? v}</span>
       ) : (
@@ -1158,6 +1192,7 @@ const Slider: React.FC<{ p: ParamDef; v: number; changed: boolean; idle: string;
           style={{ width: '100%', boxSizing: 'border-box', background: 'transparent', border: `1px solid ${typed === null ? 'transparent' : C.line}`, borderRadius: 3, color: C.text, fontFamily: 'ui-monospace, monospace', fontSize: 12, textAlign: 'right', padding: '0 2px' }} />
       )}
       <span title="Back to the look's own value" onClick={onReset} style={{ cursor: 'pointer', color: changed ? C.text : C.line }}>↺</span>
+      {idle && <span style={{ gridColumn: '1 / 5', color: C.warn, fontSize: 11, lineHeight: '14px' }}>{idle}</span>}
     </div>
   )
 }

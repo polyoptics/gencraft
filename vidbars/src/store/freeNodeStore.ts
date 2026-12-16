@@ -141,6 +141,9 @@ export interface FreeNodeData {
     setup?: string
     /** The other setups, as they were left (utils/lookMix openSetup). */
     setups?: Record<string, { shots: NonNullable<FreeNodeData['lookMix']>['shots']; at: number }> }
+  /** Film Look: canvas units per unit of the look mixer's layout, so a plain resize gives it room and Shift on a
+   *  corner scales it whole. Absent until first resized (FilmMixerBody mixerUi). */
+  mixUi?: number
   /** State workspaces: the icons and the lines between them (utils/stateSpace). */
   stateSpace?: import('../utils/stateSpace').StateSpaceData
   /** Loop strips: the RECIPE — slots left to right (utils/rail). */

@@ -65,9 +65,17 @@ export function dockedCards(node: FreeNodeData, groups: ProjectGroup[], boards: 
   }
   const ids = expandWithNestedMembers([...found], groups)
   const byId = new Map(groups.map(g => [g.id, g]))
+  // Rows are read from the cards themselves, not from fixed lines on the canvas: moved as a whole, a deck keeps its
+  // order even where its cards are not perfectly level.
   const rowH = cardFaceSize(1).h / 2
-  return ids.map(id => byId.get(id)!).filter(Boolean).sort((a, b) =>
-    (Math.round(a.originY / rowH) - Math.round(b.originY / rowH)) || (a.originX - b.originX))
+  const cards = ids.map(id => byId.get(id)!).filter(Boolean).sort((a, b) => a.originY - b.originY)
+  const row = new Map<string, number>()
+  let n = 0, top = cards[0]?.originY ?? 0
+  for (const g of cards) {
+    if (g.originY - top > rowH) { n++; top = g.originY }
+    row.set(g.id, n)
+  }
+  return cards.sort((a, b) => (row.get(a.id)! - row.get(b.id)!) || (a.originX - b.originX))
 }
 
 /** The shots the mixer should mix: every shot on its docked cards, once. */

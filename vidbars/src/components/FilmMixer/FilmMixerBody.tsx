@@ -28,10 +28,16 @@ const DEFAULT_URL = 'http://localhost:8766'
  *  the mixer's page stacks into one long column. */
 export const PAGE_W = 1240
 export const PAGE_H = 838
-/** The node's shape, height ÷ width, title bar included. It only ever scales. */
+/** The shape a new one comes down in, height ÷ width, title bar included. */
 export const FILM_MIXER_ASPECT = 860 / 1240
+/** Canvas units per unit of the look mixer's layout: what it was last scaled to, or the page fitted to the node. */
+export const mixerUi = (n: { width: number; height: number; mixUi?: number }): number =>
+  n.mixUi ?? Math.min(n.width / PAGE_W, n.height / (PAGE_W * FILM_MIXER_ASPECT))
 /** How much of the canvas it comes down filling, whatever the zoom. */
 const START_FILL = 0.9
+
+/** Smaller than this the look mixer's rows no longer fit beside each other: it is drawn smaller instead. */
+const LAYOUT_MIN_W = 960, LAYOUT_MIN_H = 600
 
 const LAYERS_KEY = 'vidbars.filmLayers'
 const GAP_KEY = 'vidbars.filmLayerGap'
@@ -301,6 +307,12 @@ export function FilmMixerBody({ nodeId, pinned, bodyW, bodyH }: { nodeId: string
 
   const shielded = ready && !pinned && !active && !empty && !general
   const fit = Math.max(0.001, Math.min(bodyW / PAGE_W, bodyH / PAGE_H))
+  // The look mixer lays itself out in the room the node's shape gives it. Taken from the node and not from its body,
+  // whose height follows the zoom (the title bar holds its screen size): the wheel scales it and nothing reflows.
+  const nodeW = useFreeNodeStore(s => s.nodes[nodeId]?.width ?? PAGE_W), nodeH = useFreeNodeStore(s => s.nodes[nodeId]?.height ?? PAGE_W * FILM_MIXER_ASPECT)
+  const mixUi = useFreeNodeStore(s => s.nodes[nodeId]?.mixUi)
+  const ui = mixerUi({ width: nodeW, height: nodeH, mixUi })
+  const layW = Math.max(LAYOUT_MIN_W, nodeW / ui), layH = Math.max(LAYOUT_MIN_H, nodeH / ui - (PAGE_W * FILM_MIXER_ASPECT - PAGE_H))
 
   return (
     <div style={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden', background: '#14151c' }}>
@@ -343,7 +355,7 @@ export function FilmMixerBody({ nodeId, pinned, bodyW, bodyH }: { nodeId: string
           which mixes any pictures, videos and GIFs with Style cards, and
           needs nothing from the film's mixer. */}
       {general && (
-        <LookMixer nodeId={nodeId} clips={clips} styles={styles} fit={fit} width={bodyW} />
+        <LookMixer nodeId={nodeId} clips={clips} styles={styles} fit={Math.max(0.001, Math.min(bodyW / layW, bodyH / layH))} width={bodyW} W={layW} H={layH} />
       )}
       {empty && !clips.length && !general && (
         <div data-film-mixer-empty="" style={{

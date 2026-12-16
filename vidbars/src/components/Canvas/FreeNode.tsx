@@ -35,13 +35,14 @@ import { dropSpaceOnStateSpace } from '../../utils/stateSpace'
 import { panelContentScale, clampUiScale } from '../UI/PanelSurface'
 import { CardRolodex } from '../Rolodex/CardRolodex'
 import { RoughCutBody } from '../RoughCut/RoughCutBody'
-import { FILM_MIXER_ASPECT, FilmLayersSpacing, FilmLayersToggle, FilmMixerBody } from '../FilmMixer/FilmMixerBody'
+import { FilmLayersSpacing, FilmLayersToggle, FilmMixerBody, mixerUi } from '../FilmMixer/FilmMixerBody'
 import { MediaPool } from '../Pool/MediaPool'
 import { PromptPad } from '../Prompt/PromptPad'
 import { Gen3dWindow } from '../Gen/Gen3dWindow'
 import { AttributesWindow } from '../CardBacks/AttributesWindow'
 import { CARD_READER_TYPES } from '../../utils/deckDockDrag'
 import { dockedCards } from '../../utils/filmShots'
+import { holdDocked } from '../../utils/dockResize'
 import { computeCarriedEntities } from '../../hooks/useDockedContent'
 import { CardPromptPad } from '../CardBacks/CardPromptPad'
 import { HistoryPanel } from '../History/HistoryPanel'
@@ -87,7 +88,7 @@ const LOCKS_ASPECT = new Set<FreeNodeData['type']>(['list'])
  *  has, and also gives it the Rolodex's drawer-safe handles. An effect card
  *  is a playing card (5:7) whatever it was before, so a card made at the
  *  old size takes the right shape on its first resize. */
-const FIXED_ASPECT: Partial<Record<FreeNodeData['type'], number>> = { effect: 7 / 5, filmMixer: FILM_MIXER_ASPECT }
+const FIXED_ASPECT: Partial<Record<FreeNodeData['type'], number>> = { effect: 7 / 5 }
 
 /** EffectTileBody's FACE_HEIGHT_U — the tallest face in its unit u, which
  *  it takes as min(width / 100, height / this). The resize grip has to
@@ -117,7 +118,7 @@ function transferablePoster(node: FreeNodeData): string | null {
 type Nodes = Record<string, FreeNodeData>
 
 /** One node's size and anchor when a resize drag began. */
-type ResizeStart = { id: string; w: number; h: number; nx: number; ny: number; u: number; ru?: number }
+type ResizeStart = { id: string; w: number; h: number; nx: number; ny: number; u: number; ru?: number; mu?: number }
 
 function resizeStartOf(n: FreeNodeData): ResizeStart {
   return {
@@ -126,6 +127,7 @@ function resizeStartOf(n: FreeNodeData): ResizeStart {
     ny: n.pin ? n.pin.y : n.y,
     u: panelContentScale(n),
     ru: n.roughCut?.ui,
+    mu: n.type === 'filmMixer' ? mixerUi(n) : undefined,
   }
 }
 
@@ -180,6 +182,8 @@ function resizePatch(node: FreeNodeData, s: ResizeStart, dir: string, dx: number
     }
     // A Rough Cut's controls keep their own size (roughCut.ui): scaled, they grow with it.
     if (node.roughCut && s.ru && s.w > 0) patch.roughCut = { ...node.roughCut, ui: s.ru * (w / s.w) }
+    // The look mixer's the same.
+    if (s.mu && s.w > 0) patch.mixUi = s.mu * (w / s.w)
     // Growing from a west/north handle has to move the opposite corner's
     // anchor, or the node grows away from the hand holding it.
     if (dir.includes('w') || dir.includes('n')) {
@@ -199,6 +203,7 @@ function resizePatch(node: FreeNodeData, s: ResizeStart, dir: string, dx: number
   if (dir.includes('n')) { h = Math.max(MIN_H, s.h - dy); ny = s.ny + (s.h - h) * k }
 
   const patch: Partial<FreeNodeData> = { width: w, height: h }
+  if (s.mu) patch.mixUi = s.mu
   // (Always, for a west or north handle: left out once the drag was back
   // where it began, the corner stayed where the step before had put it.)
   if (dir.includes('w') || dir.includes('n')) {
@@ -355,7 +360,7 @@ export const FreeNode: React.FC<Props> = React.memo(({ id, connectedWindowId = n
   const resizeLastX = useRef(0)
   const resizeLastY = useRef(0)
   /** Where the resize press began, and every node it resizes as it stood then. */
-  const resizeStart = useRef<{ x: number; y: number; items: ResizeStart[]; hold: (() => void) | null }>({ x: 0, y: 0, items: [], hold: null })
+  const resizeStart = useRef<{ x: number; y: number; items: ResizeStart[]; hold: (() => void) | null; docked?: Map<string, (now: FreeNodeData) => void> }>({ x: 0, y: 0, items: [], hold: null })
   /** Which handle is being dragged: any of n/s/e/w combined. */
   const resizeDir = useRef('se')
 
@@ -1059,6 +1064,8 @@ export const FreeNode: React.FC<Props> = React.memo(({ id, connectedWindowId = n
       x: e.clientX, y: e.clientY,
       items: [resizeStartOf(node), ...others.map(resizeStartOf)],
       hold: hold ? hold.step : null,
+      // A Film Look tool keeps the deck and looks docked to it, whichever edge moves.
+      docked: new Map([node, ...others].flatMap(n => { const h = n.type === 'filmMixer' ? holdDocked(n) : null; return h ? [[n.id, h] as const] : [] })),
     }
     if (hold) {
       const pointer = e.pointerId
@@ -1084,6 +1091,8 @@ export const FreeNode: React.FC<Props> = React.memo(({ id, connectedWindowId = n
       // at its frozen pin scale, a canvas one at the live zoom.
       const nz = n.pin ? n.pin.scale : zoom
       updateFreeNode(item.id, resizePatch(n, item, dir, (e.clientX - s.x) / nz, (e.clientY - s.y) / nz, e.shiftKey))
+      const now = s.docked?.has(item.id) ? useFreeNodeStore.getState().nodes[item.id] : undefined
+      if (now) s.docked!.get(item.id)!(now)
     }
     s.hold?.()
   }, [updateFreeNode, zoom])

@@ -163,3 +163,11 @@ body {
 .fx-scroll::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.22); border-radius: var(--fx-sb, 8px); }
 .fx-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.45); border-radius: var(--fx-sb, 8px); }
 .fx-scroll::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.7); }
+
+/* The look mixer's lists: a bar wide enough to take hold of, whose whole width is the thumb. */
+.lmx-scroll::-webkit-scrollbar { width: 16px; height: 14px; }
+.lmx-scroll::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.06); border-radius: 4px; }
+.lmx-scroll::-webkit-scrollbar-track:vertical { margin-bottom: var(--lmx-corner, 0); }
+.lmx-scroll::-webkit-scrollbar-thumb { background: #5b6670; border-radius: 4px; min-height: 40px; }
+.lmx-scroll::-webkit-scrollbar-thumb:hover { background: #7d8a95; }
+.lmx-scroll::-webkit-scrollbar-thumb:active { background: #a3afb9; }
