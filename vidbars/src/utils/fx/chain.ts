@@ -36,7 +36,9 @@ export type ChainItem =
        *  each a chain of effects run on the same picture. */
       rows?: Extract<ChainItem, { kind: 'effect' }>[][]
       /** A Line mix in the look mixer: the film's characters and their outline colours (utils/lookMix). */
-      cast?: import('./aiEffects').CastMember[] }
+      cast?: import('./aiEffects').CastMember[]
+      /** A Shading mix in the look mixer: what can stand in front, for a strength of its own. */
+      fore?: string }
 
 export interface ChainPlan {
   sources: Extract<ChainItem, { kind: 'source' }>[]

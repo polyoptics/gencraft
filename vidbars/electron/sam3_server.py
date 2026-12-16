@@ -176,6 +176,31 @@ def one_each(named, N, zero):
     return sorted(out.items())
 
 
+def in_front(named, frames):
+    """The big things right in front of the camera (objects {"_fore": ["huge boulder"]}), as one matte, c0: of all that
+    was found, what runs out of the picture at its sides or its foot and takes up a good part of it. (The picture is
+    what lies between the black bars, when it has them.)"""
+    N = len(frames)
+    H, W = frames[0].shape[:2]
+    lit = np.nonzero(np.median([f.max(2).mean(1) for f in frames[:: max(1, N // 8)]], axis=0) > 8)[0]
+    top, foot = (int(lit[0]), int(lit[-1])) if len(lit) else (0, H - 1)
+    d, size = max(3, W // 60), (foot - top + 1) * W
+    near = []
+    for _, m in named:
+        seen = out = big = 0
+        for i in range(N):
+            a = m[i] > 0
+            s = int(a.sum())
+            if s < 0.0005 * size:
+                continue
+            seen += 1
+            big = max(big, s / size)
+            out += bool(a[:, :d].any() or a[:, -d:].any() or a[max(0, foot - d):foot + 1].any())
+        if seen and big > 0.03 and out > 0.6 * seen:
+            near.append(m)
+    return [("c0", {i: np.maximum.reduce([m[i] for m in near]) for i in range(N)})] if near else []
+
+
 def op_segment(req):
     objs = objects_of(req)
     clip = "s3_" + short(objs)
@@ -223,6 +248,8 @@ def op_segment(req):
                               {i: clean(t.get(i, zero).astype(np.uint8), max_frac=0.01) for i in range(N)}))
         if "_cast" in (req.get("objects") or {}):
             named = one_each(named, N, zero)
+        if "_fore" in (req.get("objects") or {}):
+            named = in_front(named, frames)
         if named:
             for n, ms in named:
                 os.makedirs(os.path.join(mdir, n), exist_ok=True)

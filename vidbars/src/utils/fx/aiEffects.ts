@@ -32,6 +32,8 @@ export interface AuxStep {
   rows?: AuxStep[][]
   /** A Line mix in the look mixer: the film's characters, each with an outline colour of their own. */
   cast?: CastMember[]
+  /** A Shading mix in the look mixer: what can stand in front ("huge boulder"), for a strength of its own. */
+  fore?: string
 }
 
 /** A character with a pencil colour of their own (the film mixer's "poktnife pencil", "hybrid pencil"): who to find,
@@ -76,6 +78,26 @@ export const LINE_SIDE = 1400
 /** The film outline's sliders that are the drawing's own dials (sent to the
  *  tool); its other sliders only change how the layers are shown. */
 export const LINE_DIALS = ['contour_w', 'detail', 'interior_w', 'rough', 'rough_opacity', 'wobble', 'dry', 'breaks', 'restroke', 'seed', 'boil']
+const listed = (words: string) => words.split(/[,;\n]/).map(x => x.trim()).filter(Boolean)
+/** What stands right in front of the camera, for the background cards before a Shading mix: its matte, and how strong
+ *  this card is in there beside the rest of the background. */
+const foreAt = (steps: AuxStep[], i: number): { words: string[]; k: number } | null => {
+  const s = steps[i], key = s.effect === 'bghatch' ? 'fore_hatch' : MARK_MIX[s.effect] && Math.round(s.params?.where ?? 0) === 1 ? `fore_${MARK_MIX[s.effect]}` : ''
+  if (!key) return null
+  const after = steps.slice(i + 1).filter(x => x.effect === 'shademix'), words = listed(after.find(x => x.fore?.trim())?.fore ?? '')
+  return words.length ? { words, k: after.reduce((v, x) => v * (x.params?.[key] ?? 1), 1) } : null
+}
+const inFront = (steps: AuxStep[], i: number, src: string): Req[] => {
+  const f = foreAt(steps, i)
+  return f ? [{ key: `fore|${src}|${JSON.stringify(f.words)}`, what: 'foreground', optional: true, job: { op: 'segment', objects: { _fore: f.words }, engine: 'sam3' } }] : []
+}
+/** The matte of what is in front, its edge a little soft. */
+export function foreTex(e: FxEngine, imgs: Record<string, FxSource | null | undefined>, side: number): Tex | null {
+  if (!imgs.c0) return null
+  const up = e.upload(imgs.c0, side), a = e.pass('blur', e.target(up.w, up.h), { src: up, dir: [0.6 / up.w, 0] }), out = e.pass('blur', e.target(up.w, up.h), { src: a, dir: [0, 0.6 / up.h] })
+  e.release(up); e.release(a)
+  return out
+}
 const whoIsWho = (cast: CastMember[], src: string): Req[] => {
   if (!cast.length) return []
   const objects = castObjects(cast)
@@ -135,7 +157,7 @@ const CARD_DIALS: Partial<Record<EffectKind, Record<string, number>>> = { religh
 const BLEND = { normal: 0, multiply: 1, screen: 2, add: 3, hardlight: 4, follow: 5 } as Record<string, number>
 /** A Shading mix card's values that change nothing (the look mixer's
  *  neutral: mixer_bake.py NEUTRAL, for the hatch layers). */
-export const SHADE_NEUTRAL: Record<string, number> = { hatch: 1, bg: 1, hatch_weight: 1, bg_weight: 1, hatch_dark: 0, bg_dark: 0, light: 1, stipple: 1, halftone: 1 }
+export const SHADE_NEUTRAL: Record<string, number> = { hatch: 1, bg: 1, hatch_weight: 1, bg_weight: 1, hatch_dark: 0, bg_dark: 0, light: 1, stipple: 1, halftone: 1, fore_hatch: 1, fore_stipple: 1, fore_halftone: 1 }
 /** A Line mix card's values that change nothing. */
 export const MIX_NEUTRAL: Record<string, number> = { strength: 1, outline: 1, outline_size: 0, inside: 1, pencil_colour: 0xc8402a, ink_colour: 0x0d0b0a, pencil: 1, ink: 1, weight: 1, dark: 0, tint: 0, tint_value: 0.45, light: 1 }
 
@@ -425,7 +447,7 @@ function requests(steps: AuxStep[], i: number, url: string): Req[] | null {
     if (s.effect === 'formhatch') dials.dark_elem = 0
     return [{ key: `${s.effect}|${src}|${JSON.stringify(objects ?? null)}|${whole ? 'whole' : engine}|${JSON.stringify(dials)}|${JSON.stringify(scale)}|${drawSide}`,
       what: s.effect === 'formhatch' ? 'hatching' : 'background hatching',
-      job: { op: s.effect, objects, whole, dials, side: drawSide, engine, scale } }, ...inputMask(steps, i, src)]
+      job: { op: s.effect, objects, whole, dials, side: drawSide, engine, scale } }, ...inputMask(steps, i, src), ...inFront(steps, i, src)]
   }
   const lk = LOOK_OF[s.effect]
   if (lk) {
@@ -437,7 +459,7 @@ function requests(steps: AuxStep[], i: number, url: string): Req[] | null {
     for (const [k, v] of Object.entries(s.params ?? {})) if (!LIVE_ONLY.has(k) && typeof v === 'number') dials[k] = v
     const engine = engineFor(steps, i)
     return [{ key: `look|${lk.look}|${src}|${JSON.stringify(objects ?? null)}|${whole ? 'whole' : engine}|${JSON.stringify(dials)}|${drawSide}`,
-      what: 'drawing', job: { op: 'look', look: lk.look, objects, whole, dials, side: drawSide, engine } }, ...inputMask(steps, i, src)]
+      what: 'drawing', job: { op: 'look', look: lk.look, objects, whole, dials, side: drawSide, engine } }, ...inputMask(steps, i, src), ...inFront(steps, i, src)]
   }
   // A mix card changes how its drawing card mixes its layers, AT the
   // drawing card: whatever lies between the two then works on the re-mixed
@@ -822,6 +844,11 @@ export function auxFor(e: FxEngine, plan: AuxPlan, steps: AuxStep[], i: number, 
     if (!k) return null
     if ('error' in k) { say(s.id, `${r.what[0].toUpperCase()}${r.what.slice(1)}: ${k.error}`, 'error'); releaseAux(e, aux); return null }
     const imgs = k.imgs
+    if (r.what === 'foreground') {
+      const t = held ? held.tex.fore : foreTex(e, imgs, Math.max(cur.w, cur.h)), f = foreAt(steps, i)
+      if (t && f) { aux.fore = { tex: t, k: f.k } } else if (t) e.release(t)
+      continue
+    }
     if (r.optional) {
       const who = held ? held.tex.who : castTex(e, imgs)
       if (who && aux.lines) { aux.lines.who = who; aux.lines.cast = castAt(steps, i).slice(0, CAST_MOST).map(c => c.colour) }
@@ -867,6 +894,7 @@ export function releaseAux(e: FxEngine, aux: Aux | null) {
   if (!aux) return
   e.release(aux.depth)
   e.release(aux.mask)
+  if (aux.fore) e.release(aux.fore.tex)
   if (aux.lines) for (const t of [aux.lines.outline, aux.lines.inside, aux.lines.paper, aux.lines.pencil, aux.lines.who]) e.release(t)
   if (aux.hatch) for (const t of [aux.hatch.a, aux.hatch.k, aux.hatch.b, aux.hatch.h, aux.hatch.p]) e.release(t)
   if (aux.look) for (const l of aux.look.layers) { e.release(l.c); e.release(l.a) }
@@ -877,6 +905,8 @@ export function releaseAux(e: FxEngine, aux: Aux | null) {
 export interface Aux {
   depth?: Tex
   mask?: Tex
+  /** A background card: what stands in front of the rest, and the card's strength there as a share of its own. */
+  fore?: { tex: Tex; k: number }
   /** A Combine card: each look row's mask (undefined: the row has none). */
   rowMasks?: (Tex | undefined)[]
   /** The mask's phrases are what a later drawing card (outline, hatch) finds. */

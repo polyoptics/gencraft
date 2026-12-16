@@ -334,9 +334,14 @@ export function shotSource(c: DockedClip): ShotSource {
   }
 }
 /** A look's effects with the film's characters on its Line mix: each one's outline in their own colour. */
-export function withCast(items: ChainItem[], cast: CastMember[] | undefined): ChainItem[] {
-  const on = (cast ?? []).filter(c => c.words.trim())
-  return on.length ? items.map(x => (x.kind === 'effect' && x.effect === 'linemix' ? { ...x, cast: on } : x)) : items
+export function withCast(items: ChainItem[], cast: CastMember[] | undefined, fore?: string): ChainItem[] {
+  const on = (cast ?? []).filter(c => c.words.trim()), front = fore?.trim()
+  return on.length || front ? items.map(x => (x.kind !== 'effect' ? x : x.effect === 'linemix' && on.length ? { ...x, cast: on } : x.effect === 'shademix' && front ? { ...x, fore: front } : x)) : items
+}
+/** Set what can stand in front ('': nothing). No undo step of its own. */
+export function setFore(nodeId: string, words: string): void {
+  const node = useFreeNodeStore.getState().nodes[nodeId]
+  if (node) useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: { ...node.lookMix, shots: node.lookMix?.shots ?? {}, fore: words.trim() || undefined } })
 }
 /** Set the film's characters and their colours. No undo step of its own. */
 export function setCast(nodeId: string, cast: CastMember[]): void {
@@ -349,7 +354,7 @@ export function setCast(nodeId: string, cast: CastMember[]): void {
 /** The chain a shot plays: itself through the look it wears, with its own settings. */
 export function shotItems(nodeId: string, c: DockedClip, styles: ProjectGroup[]): ChainItem[] {
   const mix = useFreeNodeStore.getState().nodes[nodeId]?.lookMix
-  return [shotSource(c), ...withCast(shotLookItems(mix?.shots ?? {}, styles, c.key), mix?.cast)]
+  return [shotSource(c), ...withCast(shotLookItems(mix?.shots ?? {}, styles, c.key), mix?.cast, mix?.fore)]
 }
 /** Draw these moving shots' frames ahead through their looks (keys null: all
  *  docked), in the order given, one after another; off stops it. */

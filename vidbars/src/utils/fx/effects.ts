@@ -147,12 +147,21 @@ function resized(e: FxEngine, line: Tex, w: number, h: number, px: number): Tex 
 
 /** A hatch card's layers (aux.hatch) over `src`, or on white (Show:
  *  Alone); the picture unchanged while they are being made. */
-function hatchComp(e: FxEngine, src: Tex, p: Record<string, number>, aux?: Aux): Tex {
+/** A background card with what stands in front of it at a strength of its own: run twice, the second kept inside that. */
+function foreOver(e: FxEngine, aux: Aux | undefined, run: (k: number) => Tex): Tex {
+  const all = run(1), f = aux?.fore
+  if (!f || f.k === 1) return all
+  const front = run(f.k)
+  const out = e.pass('layerOver', e.target(all.w, all.h), { src: all, C: front, A: f.tex, S: all, blendMode: 0, strength: 1 })
+  e.release(all); e.release(front)
+  return out
+}
+function hatchComp(e: FxEngine, src: Tex, p: Record<string, number>, aux?: Aux, k = 1): Tex {
   const H = aux?.hatch
   if (!H) return e.pass('copy', e.target(src.w, src.h), { src })
   return e.pass('hatchComp', e.target(src.w, src.h), {
     src, A: H.a, K: H.k, B: H.b, Hc: H.h, P: H.p, penC: hexRgb(H.pencil),
-    strength: H.mix.strength, curve: 1 / Math.max(0.25, H.mix.weight), dark: H.mix.dark, light: H.mix.light,
+    strength: H.mix.strength * k, curve: 1 / Math.max(0.25, H.mix.weight), dark: H.mix.dark, light: H.mix.light,
     clipA: H.background ? 1 : 0, show: Math.round(p.show),
   })
 }
@@ -160,14 +169,14 @@ function hatchComp(e: FxEngine, src: Tex, p: Record<string, number>, aux?: Aux):
 /** A drawing look's layers (aux.look) over `src` in the look's own order
  *  and blend modes, or on white (Show: Alone), at `Strength`; the picture
  *  unchanged while they are being made. */
-function lookComp(e: FxEngine, src: Tex, p: Record<string, number>, aux?: Aux): Tex {
+function lookComp(e: FxEngine, src: Tex, p: Record<string, number>, aux?: Aux, k = 1): Tex {
   const L = aux?.look
   if (!L) return e.pass('copy', e.target(src.w, src.h), { src })
   let cur = p.show >= 0.5
     ? e.pass('grade', e.target(src.w, src.h), { src, exposure: 24, contrast: 1, saturation: 0, tint: [1, 1, 1], tintAmt: 0 })
     : e.pass('copy', e.target(src.w, src.h), { src })
   for (const l of L.layers) {
-    const next = e.pass('layerOver', e.target(src.w, src.h), { src: cur, C: l.c, A: l.a, S: L.picture, blendMode: l.mode, strength: p.strength * (L.strength ?? 1) })
+    const next = e.pass('layerOver', e.target(src.w, src.h), { src: cur, C: l.c, A: l.a, S: L.picture, blendMode: l.mode, strength: p.strength * (L.strength ?? 1) * k })
     e.release(cur)
     cur = next
   }
@@ -182,7 +191,7 @@ function lookDef(kind: EffectKind, label: string, glyph: string, color: string, 
     kind, label, glyph, color, blurb,
     needs: background ? ['depth', 'look'] : ['depth', 'mask', 'look'],
     params: [{ ...P('show', 'Show', 0, 1, 1, 0), names: ['Over picture', 'Alone'] }, P('strength', 'Strength', 0, 2.5, 0.01, 1), ...dials],
-    run(e, src, p, _o, aux) { return lookComp(e, src, p, aux) },
+    run(e, src, p, _o, aux) { return foreOver(e, aux, k => lookComp(e, src, p, aux, k)) },
   }
 }
 
@@ -488,7 +497,7 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
       P('stroke_px', 'Stroke length', 10, 200, 1, 64), P('seed', 'Variation', 0, 9999, 1, 3030),
       P('boil', 'Boil (frames held)', 1, 6, 1, 2),
     ],
-    run(e, src, p, _o, aux) { return hatchComp(e, src, p, aux) },
+    run(e, src, p, _o, aux) { return foreOver(e, aux, k => hatchComp(e, src, p, aux, k)) },
   },
   // The look mixer's shading controls (sketchLook mixer_bake.py remix_np:
   // bg / hatch strength, curve_*, dark_*, light): they change how the hatch
@@ -504,6 +513,8 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
       P('light', 'Highlights', 0, 3, 0.01, 1),
       // The Stipple and Halftone cards before it: their strength.
       P('stipple', 'Stipple', 0, 2, 0.01, 1), P('halftone', 'Halftone', 0, 2, 0.01, 1),
+      // What stands right in front of the camera, beside the rest of the background (the look mixer finds it).
+      P('fore_hatch', 'Foreground hatch', 0, 4, 0.01, 1), P('fore_stipple', 'Foreground stipple', 0, 4, 0.01, 1), P('fore_halftone', 'Foreground halftone', 0, 4, 0.01, 1),
     ],
     run(e, src) { return e.pass('copy', e.target(src.w, src.h), { src }) },
   },

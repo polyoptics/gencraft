@@ -15,7 +15,7 @@
 
 import { fx, type FxEngine, type Tex } from './fxEngine'
 import { drawHeld, heldNeeds, type ChainItem } from './chain'
-import { castTex, drawOne, findCast, greyLayer, keptFiles, type HeldLayers } from './aiEffects'
+import { castTex, foreTex, drawOne, findCast, greyLayer, keptFiles, type HeldLayers } from './aiEffects'
 import { clipChunks, type OpenClip } from './clipSource'
 import { diskFileUrl } from '../diskUrl'
 
@@ -179,6 +179,11 @@ const bytesOf = (t: Tex, grey: boolean) => t.w * t.h * (grey ? 1 : 4)
 function upload(e: FxEngine, op: string, imgs: Record<string, Picture | null>, side: number): { tex: Record<string, Tex>; bytes: number } {
   const tex: Record<string, Tex> = {}
   let bytes = 0
+  if (op === 'fore') {
+    const t = foreTex(e, imgs, side)
+    if (t) { tex.fore = e.hold(t, true); e.release(t); bytes = bytesOf(tex.fore, true) }
+    return { tex, bytes }
+  }
   if (op === 'who') {
     const t = castTex(e, imgs)
     if (t) { tex.who = e.hold(t); e.release(t); bytes = bytesOf(tex.who, false) }
@@ -295,7 +300,7 @@ function put(e: FxEngine, have: Frame | undefined, r: NonNullable<Awaited<Return
   }
   for (const g of r.got) {
     dropLayer(f, g.n.key)
-    const { tex, bytes } = upload(e, g.n.optional ? 'who' : g.n.job.op, g.imgs, side)
+    const { tex, bytes } = upload(e, g.n.optional ? (g.n.slot.endsWith('|foreground') ? 'fore' : 'who') : g.n.job.op, g.imgs, side)
     for (const i of Object.values(g.imgs)) close(i)
     f.layers.set(g.n.key, { tex, bytes, colors: g.colors, slot: g.n.slot })
     f.bytes += bytes

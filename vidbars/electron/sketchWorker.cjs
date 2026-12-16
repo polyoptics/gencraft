@@ -349,8 +349,8 @@ async function runNow({ op, look, frames, clip, objects, side, dials, engine, wh
     let note = ''
     if (used === 'sam3' && peek) {
       // SAM 3's own worker is not asked when only reading: its masks are read where the drawing kept them.
-      // (Who is who among the characters is read from its own files: nothing else keeps it.)
-      if (op === 'segment' && !objects?._cast) return { error: 'not kept' }
+      // (Who is who among the characters, and what is in front, is read from its own files: nothing else keeps it.)
+      if (op === 'segment' && !(objects?._cast || objects?._fore)) return { error: 'not kept' }
     } else if (used === 'sam3') {
       set.inSam3++
       const r = await sam3.request({ op: 'segment', src: hash, frames: paths, objects }).finally(() => { set.inSam3-- })
@@ -358,7 +358,7 @@ async function runNow({ op, look, frames, clip, objects, side, dials, engine, wh
       if (r.error) { used = 'dino'; note = `SAM 3 failed (${r.error}); used Grounding DINO + SAM2\n${r.log || ''}` }
       else if (op === 'segment') {
         // What SAM 3 found, and how big each thing is on screen (the card shows it).
-        const sc = objects?._cast ? {} : await sketch.request({ op: 'scales', src: hash, frames: paths, objects, engine: used, scale })
+        const sc = objects?._cast || objects?._fore ? {} : await sketch.request({ op: 'scales', src: hash, frames: paths, objects, engine: used, scale })
         return {
           objects: Object.fromEntries(Object.entries(r.objects).map(([n, fs_]) => [n, fs_.map(toUrl)])),
           scales: sc.scales ?? {}, log: r.log || '', seconds: r.seconds, engine: used,
@@ -381,7 +381,7 @@ ${reply.log || ''}`)) {
     if (op === 'depth') out.frames = reply.frames.map(toUrl)
     if (op === 'segment') {
       out.objects = Object.fromEntries(Object.entries(reply.objects).map(([n, fs_]) => [n, fs_.map(toUrl)]))
-      if (!objects?._cast) out.scales = (await sketch.request({ op: 'scales', src: hash, frames: paths, objects, engine: used, scale })).scales ?? {}
+      if (!(objects?._cast || objects?._fore)) out.scales = (await sketch.request({ op: 'scales', src: hash, frames: paths, objects, engine: used, scale })).scales ?? {}
     }
     if (op === 'lines' || op === 'formhatch' || op === 'bghatch' || op === 'look') {
       out.frames = reply.frames.map(f => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, toUrl(v)])))

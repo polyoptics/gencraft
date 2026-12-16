@@ -139,6 +139,8 @@ export interface FreeNodeData {
     looks?: { order?: string[]; away?: string[]; colours?: Record<string, string> }
     /** The film's characters, each with an outline colour of their own in every shot and look. */
     cast?: import('../utils/fx/aiEffects').CastMember[]
+    /** What can stand right in front of the camera ("huge boulder"): shaded apart from the background. */
+    fore?: string
     /** The setup in use (the look of every shot, under a name); `shots` is it. */
     setup?: string
     /** The other setups, as they were left (utils/lookMix openSetup). */

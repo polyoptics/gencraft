@@ -19,7 +19,7 @@ import { styleEffects, styleOf, tweakedItems } from '../../utils/styleCard'
 import { deckGifShots, makeDeckMovie } from '../../utils/makeGif'
 import { LookChips } from './LookChips'
 import { LookSetups } from './LookSetups'
-import { setCast, withCast, type MixView, copyShotTo, keepForShots, sameChange, shotChanged, shotUndecided, writeMix, clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak,
+import { setCast, setFore, withCast, type MixView, copyShotTo, keepForShots, sameChange, shotChanged, shotUndecided, writeMix, clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak,
   canRender, renderFirst, renderOpen, startRender, stopRender, useLookRender } from '../../utils/lookMix'
 
 /** The LOOK MIXER (Brian 2026-11-13: "a general mix-all tool, centered
@@ -225,6 +225,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
 
   // ── Which look a shot wears, and the chain it plays ──
   const cast = useFreeNodeStore(s => s.nodes[nodeId]?.lookMix?.cast)
+  const fore = useFreeNodeStore(s => s.nodes[nodeId]?.lookMix?.fore)
   const styleFor = (c: DockedClip): ProjectGroup | null => {
     const want = shots[c.key]?.style
     return styles.find(g => g.id === want) ?? styles[0] ?? null
@@ -232,7 +233,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
   const itemsFor = (c: DockedClip): ChainItem[] => {
     const g = styleFor(c)
     const look = styleOf(g ?? undefined)
-    return [sourceOf(c), ...(look ? withCast(tweakedItems(look.items, shots[c.key]?.tweaks), cast) : [])]
+    return [sourceOf(c), ...(look ? withCast(tweakedItems(look.items, shots[c.key]?.tweaks), cast, fore) : [])]
   }
   const current = clip ? styleFor(clip) : null
   const currentItems = clip ? itemsFor(clip) : null
@@ -604,6 +605,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
     const shade = of('shademix'), line = of('linemix')
     const set: { title: string; hint?: string; figure?: boolean; items: [R | undefined, string, string][] }[] = [
       { title: 'Background', items: [[shade, 'bg', 'Hatch lines'], [of('stipple', 1), 'strength', 'Stipple'], [of('halftoneshade', 1), 'strength', 'Halftone']] },
+      { title: 'Foreground', hint: 'beside the background', items: fore ? [[shade, 'fore_hatch', 'Hatch lines'], [shade, 'fore_stipple', 'Stipple'], [shade, 'fore_halftone', 'Halftone']] : [] },
       { title: 'Figure shading', figure: true, items: [[shade, 'hatch', 'Hatch lines'], [of('stipple', 0), 'strength', 'Stipple'], [of('halftoneshade', 0), 'strength', 'Halftone']] },
       { title: 'Figure outlines', figure: true, items: [[line, 'outline', 'Outline'], [line, 'outline_size', 'Outline thickness'], [line, 'inside', 'Inside lines'], [line, 'strength', 'All lines'], [line, 'ink', 'Ink'], [line, 'pencil', 'Red pencil']] },
       { title: 'Outline colour', figure: true, items: [[line, 'ink_colour', 'Ink colour'], [line, 'pencil_colour', 'Pencil colour'], [line, 'tint', 'Ink to colour under it'], [line, 'tint_value', 'Shade brightness']] },
@@ -621,9 +623,9 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
       return [{ r, p: { ...p, label } }]
     }) })).filter(g => g.items.length)
     return { out, taken }
-  }, [rows])
+  }, [rows, fore])
   /** The settings no group shows. (Shading mix's two strengths over both stipples and both halftones only where they are used.) */
-  const restOf = (r: (typeof rows)[number]) => dialsOf(r).filter(p => !groups.taken.has(`${r.id}|${p.key}`) && !(r.effect === 'shademix' && (p.key === 'stipple' || p.key === 'halftone') && effectParams('shademix', r.params)[p.key] === 1))
+  const restOf = (r: (typeof rows)[number]) => dialsOf(r).filter(p => !groups.taken.has(`${r.id}|${p.key}`) && !(r.effect === 'shademix' && (p.key === 'stipple' || p.key === 'halftone' || p.key.startsWith('fore_')) && effectParams('shademix', r.params)[p.key] === 1))
   // Whether the look's figure was found in this shot: without it nothing under Figure changes the picture.
   const [spread, setSpread] = useState<{ key: string; v: number | null }>({ key: '', v: null })
   const drawnKey = clip && m ? `${curKey}|${(current?.id ?? '')}|${rv?.looks[clip.key] ?? ''}|${m.drawn >= (m.end - m.first) || !!rv?.laid[clip.key]}` : ''
@@ -660,7 +662,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
   const src0 = useMemo(() => (clip ? sourceOf(clip) : null), [clip])
   const bStyle = styles.find(g => g.id === lookB) ?? null
   const bLook = styleOf((bStyle ?? current) ?? undefined)
-  const bItems: ChainItem[] | null = src0 && bLook ? [src0, ...withCast(bLook.items, cast)] : null
+  const bItems: ChainItem[] | null = src0 && bLook ? [src0, ...withCast(bLook.items, cast, fore)] : null
   const sameB = !bItems || itemsSig === JSON.stringify(bItems)
   const segOf = (list: ChainItem[]): ChainItem | null => {
     for (const it of list) {
@@ -1170,6 +1172,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
                   ? <Swatch key={`${r.id}|${p.key}`} {...line} onChange={v => { setShowB(false); setShotTweak(nodeId, selected, r.id, { params: p.key === 'ink_colour' && vals.tint > 0 ? { ink_colour: v, tint: 0 } : { [p.key]: v } }) }} />
                   : <Slider key={`${r.id}|${p.key}`} {...line} onChange={v => setTweak(r.id, { key: p.key, v })} />
               })}
+              {(g.title === 'Foreground' || (g.title === 'Background' && !fore)) && <ForeRow words={fore ?? ''} onSave={w => { checkpoint(); setFore(nodeId, w) }} />}
               {g.title === 'Outline colour' && <CastRows cast={cast ?? []} picked={g.items.some(({ r, p }) => p.key === 'pencil_colour' && effectParams(r.effect, r.params)[p.key] !== p.default)}
                 onUse={() => { const x = g.items.find(({ p }) => p.key === 'pencil_colour'); if (x) { checkpoint(); setShotTweak(nodeId, selected, x.r.id, { params: { pencil_colour: x.p.default } }) } }} onStart={checkpoint} onChange={c => { setShowB(false); setCast(nodeId, c) }} />}
             </div>
@@ -1269,6 +1272,20 @@ const CastRows: React.FC<{ cast: CastMember[]; /** A pencil colour is picked her
         <button data-look-mixer-cast-add title="Give a character an outline colour of their own, in every shot" onClick={() => toggle(null)} style={{ ...btn, fontSize: 12, margin: '2px 0 4px' }}>+ Character colour</button>
       )}
     </div>
+  )
+}
+
+/** What stands right in front of the camera and is shaded apart from the background: how it is found. */
+const ForeRow: React.FC<{ words: string; onSave: (w: string) => void }> = ({ words, onSave }) => {
+  const [draft, setDraft] = useState<string | null>(null)
+  if (draft === null) return (
+    <button data-look-mixer-fore title="Big things at the picture's edge, in front of the characters: shaded apart from the rest of the background" onClick={() => setDraft(words)} style={{ ...btn, fontSize: 12, margin: '2px 0 4px' }}>{words ? `In front: ${words}` : '+ Foreground'}</button>
+  )
+  return (
+    <form onSubmit={e => { e.preventDefault(); onSave(draft); setDraft(null) }} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') setDraft(null) }} style={{ display: 'flex', gap: 6, padding: '2px 0 6px', breakInside: 'avoid' }}>
+      <input autoFocus placeholder="What is in front: huge boulder" value={draft} onChange={e => setDraft(e.target.value)} style={{ flex: 1, minWidth: 0, height: 22, background: C.bg, color: C.text, border: `1px solid ${C.line}`, borderRadius: 3, padding: '0 6px', fontFamily: 'inherit', fontSize: 12 }} />
+      <button type="submit" style={{ ...btn, fontSize: 12 }}>Save</button>
+    </form>
   )
 }
 

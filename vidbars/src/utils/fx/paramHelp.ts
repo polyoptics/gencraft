@@ -146,6 +146,9 @@ const HELP: Partial<Record<EffectKind, Record<string, string>>> = {
     light: 'How strongly the light strokes show. 0 hides them, 1 is as drawn.',
     stipple: 'How strongly a Stipple card before this one shows. 0 hides it, 1 is as drawn.',
     halftone: 'How strongly a Halftone card before this one shows. 0 hides it, 1 is as drawn.',
+    fore_hatch: 'How strongly the background hatching shows on what stands in front. 1 is the same as the rest of the background, 0 hides it there.',
+    fore_stipple: 'How strongly the background stipple shows on what stands in front. 1 is the same as the rest of the background, 0 hides it there.',
+    fore_halftone: 'How strongly the background halftone shows on what stands in front. 1 is the same as the rest of the background, 0 hides it there.',
   },
   painthatch: {
     spacing: 'The gap between strokes where the shadow is lightest. Deeper shadow is hatched closer than this.',
