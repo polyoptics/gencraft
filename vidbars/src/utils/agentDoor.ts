@@ -91,7 +91,8 @@ import { useRailRunStore } from '../store/railRunStore'
 import { cardFeed, tagsOf } from './cardBacks'
 import { docked, dockedCards, type DockedClip } from './filmShots'
 import { makeStyleCard, styleEffects, styleOf } from './styleCard'
-import { clearShots, drawAhead, drawnState, giveLook, lookFor, mixerHands, saveShotAsNewLook, saveShotToStyle, setShotTweak, shotSeconds } from './lookMix'
+import { clearShots, drawAhead, drawnState, giveLook, lookFor, mixerHands, saveShotAsNewLook, saveShotToStyle, setCast, setShotTweak, shotSeconds } from './lookMix'
+import { CAST_MOST } from './fx/aiEffects'
 import { getPoolContents, loadPoolDir } from '../store/poolStore'
 import { addDrawer, drawerName, moveItem, renameDrawer, stowCards, takeOutAt, toggleDrawer } from './cabinet'
 import { saveFailure, saveStripResult } from './fx/saveStrip'
@@ -2651,6 +2652,7 @@ function mixerOut(m: Mixer): Json {
         return { id: e.id, kind: e.effect, name: def.label, params: Object.fromEntries(def.params.map(q => [q.key, e.params?.[q.key] ?? q.default])), ...(e.text ? { text: e.text } : {}), ...(e.off ? { off: true } : {}), ...(e.depth ? { under: true } : {}) }
       }),
     })),
+    ...(m.node.lookMix?.cast?.length ? { cast: m.node.lookMix.cast.map(c => ({ name: c.name, words: c.words, colour: `#${c.colour.toString(16).padStart(6, '0')}` })) } : {}),
     ...(seen ? { showing: seen.key, selected: seen.selected, playing: seen.playing, view: hands?.viewing() as unknown as Json } : { closed: 'The mixer is not on screen now (zoomed far away, or its tool is closed): looks and settings can still be given; showing a shot and baking need it open.' }),
     ...(bake ? { bake: bake } : {}),
     // What the mixer's picture is doing with the shot on show: an error there is what the artist sees in place of the picture.
@@ -2782,13 +2784,21 @@ async function editMixer(args: Json): Promise<Json> {
   const draw = args.draw && typeof args.draw === 'object' ? args.draw as Json : null
   const drawKeys = draw && draw.shots != null ? keysOf(draw.shots, 'draw') : null
   const viewAs = args.view && typeof args.view === 'object' ? args.view as Json : null
-  if (!give.length && !set.length && !clear.length && !save && !show && !draw && !viewAs) throw new Error('Nothing to change. Give give, set, clear, save, show, draw or view.')
+  // The film's characters, all of them each time: who to find and their outline colour.
+  const cast = Array.isArray(args.cast) ? list('cast').map((c, i) => {
+    const name = String(c.name ?? '').trim(), words = String(c.words ?? '').trim(), colour = /^#?([0-9a-f]{6})$/i.exec(String(c.colour ?? ''))?.[1]
+    if (!name || !words || !colour) throw new Error('cast: each character takes name, words (how to find them: "red mask") and colour (#rrggbb).')
+    return { id: m0.node.lookMix?.cast?.find(x => x.name === name)?.id ?? `cast-${Date.now().toString(36)}-${i}`, name, words, colour: parseInt(colour, 16) }
+  }) : null
+  if (cast && cast.length > CAST_MOST) throw new Error(`cast: ${CAST_MOST} characters at most.`)
+  if (!give.length && !set.length && !clear.length && !save && !show && !draw && !viewAs && !cast) throw new Error('Nothing to change. Give give, set, clear, save, show, draw, view or cast.')
 
   await agentGlide(say(args, 'Working in the look mixer'), mixerMid(m0))
   for (const g of give) giveLook(id, g.keys, g.look)
   if (set.length) useUndoCoordinator.getState().checkpoint()
   for (const w of set) setShotTweak(id, w.keys, w.effect, { ...(Object.keys(w.params).length ? { params: w.params } : {}), ...(w.text !== undefined ? { text: w.text } : {}) })
   if (clear.length) clearShots(id, clear)
+  if (cast) { useUndoCoordinator.getState().checkpoint(); setCast(id, cast) }
   let saved: Json | undefined
   if (save && saveKey) {
     const hands = mixerHands.get(id)

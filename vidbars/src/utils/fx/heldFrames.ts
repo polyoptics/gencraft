@@ -15,7 +15,7 @@
 
 import { fx, type FxEngine, type Tex } from './fxEngine'
 import { drawHeld, heldNeeds, type ChainItem } from './chain'
-import { drawOne, greyLayer, keptFiles, type HeldLayers } from './aiEffects'
+import { castTex, drawOne, findCast, greyLayer, keptFiles, type HeldLayers } from './aiEffects'
 import { clipChunks, type OpenClip } from './clipSource'
 import { diskFileUrl } from '../diskUrl'
 
@@ -41,6 +41,8 @@ interface Shot {
   /** The frame on show once more, at the size its drawings were made: what a paused picture is judged by. */
   fine: { frame: number; held: Frame } | null
   files: Map<string, Files>
+  /** Who is who, being found (castFiles). */
+  finding: Set<string>
   reads: Map<number, Promise<string[] | null>>
   /** Per card and kind of drawing, the newest one a frame was put together from. */
   last: Map<string, string>
@@ -62,7 +64,7 @@ function shotOf(h: HoldOf): Shot | null {
   if (e !== engine) { shots.clear(); total = 0; engine = e }
   const id = idOf(h)
   let s = shots.get(id)
-  if (!s) { s = { frames: new Map(), fine: null, files: new Map(), reads: new Map(), last: new Map(), used: 0 }; shots.set(id, s) }
+  if (!s) { s = { frames: new Map(), fine: null, files: new Map(), finding: new Set(), reads: new Map(), last: new Map(), used: 0 }; shots.set(id, s) }
   s.used = performance.now()
   return s
 }
@@ -86,30 +88,51 @@ function needsOf(h: HoldOf, items: ChainItem[]): Need[] | null {
 function layersFor(s: Shot, f: Frame, needs: Need[], stale: boolean): Map<string, HeldLayers> | null {
   const out = new Map<string, HeldLayers>()
   for (const n of needs) {
-    const l = f.layers.get(n.key) ?? (stale ? f.layers.get(s.last.get(n.slot) ?? '') ?? [...f.layers.values()].filter(x => x.slot === n.slot).pop() : undefined)
+    const l = f.layers.get(n.key) ?? (stale && !n.optional ? f.layers.get(s.last.get(n.slot) ?? '') ?? [...f.layers.values()].filter(x => x.slot === n.slot).pop() : undefined)
+    if (!l && n.optional) continue
     if (!l) return null
     out.set(n.key, l)
   }
   return out
 }
 
+/** Who is who on this frame, when that is found; asked for when it is not, and then said to whoever shows the shot. */
+let onCast: (clipId: string) => void = () => {}
+export const setOnCast = (f: typeof onCast) => { onCast = f }
+function castFiles(s: Shot, h: HoldOf, n: Need, frame: number): Record<string, string> | null {
+  const ch = chunkAt(h, frame)
+  if (!ch) return null
+  const k = `${ch.lo}|${n.key}`, got = s.files.get(k)
+  if (got) return got.files[frame - ch.lo] ?? null
+  if (!s.finding.has(k)) {
+    s.finding.add(k)
+    void findCast(n.job, { id: h.clip.workerId!, start: ch.lo, count: ch.hi - ch.lo }).then(r => {
+      if (!r) { window.setTimeout(() => s.finding.delete(k), 60_000); return }
+      s.files.set(k, r)
+      onCast(h.clip.workerId!)
+    })
+  }
+  return null
+}
+const chunkAt = (h: HoldOf, frame: number) => clipChunks(h.clip.first, h.clip.end, h.clip.n).find(c => frame >= c.start && frame < c.start + c.count)
+
 /** Can this frame be put on show from what is held, now? `exact`: with the drawings the strip asks for, as its
  *  chunk was drawn. */
 export function heldHas(h: HoldOf, items: ChainItem[], frame: number, exact = false): boolean {
   const s = shots.get(idOf(h)), needs = needsOf(h, items), f = s?.frames.get(frame)
   if (!s || !needs || !f || engine?.gl.isContextLost()) return false
-  return exact ? needs.every(n => f.layers.has(n.key) && !f.layers.get(n.key)!.ahead) : !!layersFor(s, f, needs, true)
+  return exact ? needs.every(n => (n.optional ? f.layers.has(n.key) || !castFiles(s, h, n, frame) : f.layers.has(n.key) && !f.layers.get(n.key)!.ahead)) : !!layersFor(s, f, needs, true)
 }
 
 /** Is the frame put together with a drawing from before the last change, its new one still being made? */
 export function heldStale(h: HoldOf, items: ChainItem[], frame: number): boolean {
   const f = shots.get(idOf(h))?.frames.get(frame), needs = needsOf(h, items)
-  return !!f && !!needs && needs.some(n => !f.layers.has(n.key))
+  return !!f && !!needs && needs.some(n => !n.optional && !f.layers.has(n.key))
 }
 
 /** Does the frame lack only a drawing or two (a dial moved), so that it can be drawn by itself in seconds? */
 export function heldLacks(h: HoldOf, items: ChainItem[], frame: number): boolean {
-  const f = shots.get(idOf(h))?.frames.get(frame), n = f && needsOf(h, items)?.filter(x => !f.layers.has(x.key)).length
+  const f = shots.get(idOf(h))?.frames.get(frame), n = f && needsOf(h, items)?.filter(x => !x.optional && !f.layers.has(x.key)).length
   return !!n && n <= 3
 }
 
@@ -156,6 +179,11 @@ const bytesOf = (t: Tex, grey: boolean) => t.w * t.h * (grey ? 1 : 4)
 function upload(e: FxEngine, op: string, imgs: Record<string, Picture | null>, side: number): { tex: Record<string, Tex>; bytes: number } {
   const tex: Record<string, Tex> = {}
   let bytes = 0
+  if (op === 'who') {
+    const t = castTex(e, imgs)
+    if (t) { tex.who = e.hold(t); e.release(t); bytes = bytesOf(tex.who, false) }
+    return { tex, bytes }
+  }
   for (const [n, img] of Object.entries(imgs)) {
     if (!img) continue
     const grey = greyLayer(op, n)
@@ -238,7 +266,7 @@ async function pictureUrl(s: Shot, h: HoldOf, frame: number): Promise<string | n
 }
 
 async function readInto(s: Shot, h: HoldOf, needs: Need[], frame: number, have: Frame | undefined): Promise<{ pic: Picture | null; got: { n: Need; imgs: Record<string, Picture | null>; colors?: HeldLayers['colors'] }[]; whole: boolean } | null> {
-  const want = needs.filter(n => { const l = have?.layers.get(n.key); return !l || l.ahead })
+  const want = needs.filter(n => { const l = have?.layers.get(n.key); return (!l || l.ahead) && (!n.optional || !!castFiles(s, h, n, frame)) })
   const [pic, ...layers] = await Promise.all([
     have ? null : pictureUrl(s, h, frame).then(u => (u ? decode(u) : null)),
     ...want.map(async n => {
@@ -267,7 +295,7 @@ function put(e: FxEngine, have: Frame | undefined, r: NonNullable<Awaited<Return
   }
   for (const g of r.got) {
     dropLayer(f, g.n.key)
-    const { tex, bytes } = upload(e, g.n.job.op, g.imgs, side)
+    const { tex, bytes } = upload(e, g.n.optional ? 'who' : g.n.job.op, g.imgs, side)
     for (const i of Object.values(g.imgs)) close(i)
     f.layers.set(g.n.key, { tex, bytes, colors: g.colors, slot: g.n.slot })
     f.bytes += bytes
@@ -301,7 +329,7 @@ export async function holdFine(h: HoldOf, items: ChainItem[], frame: number, sti
   const needs = needsOf(h, items), s = shotOf(h)
   if (!needs || !s) return false
   const have = s.fine?.frame === frame ? s.fine.held : undefined
-  if (have && needs.every(n => have.layers.has(n.key) && !have.layers.get(n.key)!.ahead)) return true
+  if (have && needs.every(n => (n.optional ? have.layers.has(n.key) || !castFiles(s, h, n, frame) : have.layers.has(n.key) && !have.layers.get(n.key)!.ahead))) return true
   const r = await readInto(s, h, needs, frame, have)
   const e = fx()
   if (!r || !e || e !== engine || shots.get(idOf(h)) !== s || !still()) return false
@@ -329,7 +357,7 @@ export async function drawAheadOne(h: HoldOf, items: ChainItem[], frame: number,
   const needs = needsOf(h, items), s = shotOf(h)
   const f = s?.frames.get(frame)
   if (!needs || !s || !f) return false
-  const missing = needs.filter(n => !f.layers.has(n.key))
+  const missing = needs.filter(n => !n.optional && !f.layers.has(n.key))
   // A frame with nothing held for it yet is its chunk's business.
   if (!missing.length || missing.length > 3) return false
   const url = await pictureUrl(s, h, frame)
@@ -368,7 +396,7 @@ export async function stackOnce(h: HoldOf, items: ChainItem[], frame: number): P
   if (!r?.whole || !e || e !== engine) return null
   const f = put(e, undefined, r, h.side)
   try {
-    return drawHeld(items, h.drawSide, f.pic, new Map(needs.map(n => [n.key, f.layers.get(n.key)!])))
+    return drawHeld(items, h.drawSide, f.pic, new Map(needs.flatMap(n => { const l = f.layers.get(n.key); return l ? [[n.key, l] as const] : [] })))
   } finally { dropFrame(f) }
 }
 

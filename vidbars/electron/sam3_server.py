@@ -115,9 +115,65 @@ def sequence(frames, phrases):
     return out
 
 
+def no_edge_slivers(fill):
+    """fill_small_holes, then without the thin upright strip the video model sometimes leaves along a side of the frame."""
+    def run(m, **kw):
+        m = fill(m, **kw)
+        H, W = m.shape
+        if not (m[:, :2].any() or m[:, -2:].any()):
+            return m
+        n, lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+        for k in range(1, n):
+            x, y, w, h, _ = st[k]
+            if (x <= 1 or x + w >= W - 1) and w <= 0.02 * W and h >= 1.5 * w:
+                m[lab == k] = 0
+        return m
+    return run
+
+
 def iou(a, b):
     u = np.logical_or(a, b).sum()
     return np.logical_and(a, b).sum() / u if u else 0.0
+
+
+def one_each(named, N, zero):
+    """Characters by name (the look mixer's own colours for them): objects {"_cast": ["person"], "c0": [...], ...}.
+    "cast" finds everybody; each name's own find only VOTES for which of them it is, over the whole clip, so one name
+    is one person, the same one from the first frame to the last, and no two names share a body. A name that fits no
+    one found keeps its own find."""
+    base = lambda n, of: n == of or (n.startswith(of + "_") and n[len(of) + 1:].isdigit())
+    people = [m for n, m in named if base(n, "cast")]
+    rest = [(n, m) for n, m in named if not base(n, "cast")]
+    names = sorted({n.rsplit("_", 1)[0] if n.rsplit("_", 1)[-1].isdigit() and "_" in n else n for n, _ in rest})
+    score = []
+    for c in names:
+        for k, p in enumerate(people):
+            got = 0.0
+            for i in range(N):
+                a = np.logical_or.reduce([m[i] > 0 for n, m in rest if base(n, c)])
+                b = p[i] > 0
+                s = min(a.sum(), b.sum())
+                if s:
+                    # how much of the smaller lies in the other: a find of only the head is still that person
+                    got += np.logical_and(a, b).sum() / s
+            # what this name found besides: a name seen on two people is sure of neither
+            score.append([got / N, c, k])
+    # a name that also found others gives way to the names that found only one
+    many = {c: max(1, sum(1 for s, d, _ in score if d == c and s > 0.15)) for c in names}
+    out, used = {}, set()
+    for s, c, k in sorted(score, key=lambda x: (many[x[1]], -x[0])):
+        if s > 0.08 and c not in out and k not in used:
+            out[c] = people[k]
+            used.add(k)
+    for c in names:
+        if c not in out:
+            own = [m for n, m in rest if base(n, c)]
+            left = {i: np.logical_or.reduce([m[i] > 0 for m in own]) for i in range(N)}
+            for d in list(out.values()):
+                left = {i: np.logical_and(left[i], d[i] == 0) for i in range(N)}
+            if max(left[i].sum() for i in range(N)) > 0.3 * max(1, max(np.logical_or.reduce([m[i] > 0 for m in own]).sum() for i in range(N))):
+                out[c] = {i: left[i].astype(np.uint8) for i in range(N)}
+    return sorted(out.items())
 
 
 def op_segment(req):
@@ -141,12 +197,12 @@ def op_segment(req):
         if N == 1:
             for ph, ms in still(frames[0], phrases).items():
                 n = next(k for k, ps in objs.items() if ph in ps)
-                tracks[n] += [{0: m} for m in ms if m.sum() >= 0.002 * H * W]
+                tracks[n] += [{0: m} for m in ms if m.sum() >= 0.00008 * H * W]
         else:
             for ph, objs_ in sequence(frames, phrases).items():
                 n = next(k for k, ps in objs.items() if ph in ps)
-                tracks[n] += [t for t in objs_.values() if max(m.sum() for m in t.values()) >= 0.002 * H * W]
-        clean = cleaner()
+                tracks[n] += [t for t in objs_.values() if max(m.sum() for m in t.values()) >= 0.00008 * H * W]
+        clean = no_edge_slivers(cleaner())
         zero = np.zeros((H, W), bool)
         named = []  # (name, {frame: uint8 mask})
         for n, ts in tracks.items():
@@ -165,6 +221,8 @@ def op_segment(req):
             for k, (t, _) in enumerate(merged):
                 named.append((n if len(merged) == 1 else "%s_%d" % (n, k + 1),
                               {i: clean(t.get(i, zero).astype(np.uint8), max_frac=0.01) for i in range(N)}))
+        if "_cast" in (req.get("objects") or {}):
+            named = one_each(named, N, zero)
         if named:
             for n, ms in named:
                 os.makedirs(os.path.join(mdir, n), exist_ok=True)

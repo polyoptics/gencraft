@@ -30,7 +30,7 @@ import { clipChunks, openClip, type ClipChunkPlan, type OpenClip } from './clipS
 import { clipLane, clipLaneWaiting } from './clipRun'
 import { diskFileUrl } from '../diskUrl'
 import { clipDrawSide, heldRequests, keptFiles } from './aiEffects'
-import { drawAheadOne, heldDraw, heldHas, heldLacks, heldSide, heldStale, holdFine, holdFrame, stackOnce, type HoldOf } from './heldFrames'
+import { drawAheadOne, heldDraw, heldHas, heldLacks, heldSide, heldStale, holdFine, holdFrame, setOnCast, stackOnce, type HoldOf } from './heldFrames'
 
 /** The long edge a played frame is composited at. */
 export const MOTION_SIDE = 960
@@ -395,6 +395,8 @@ async function holdLoop(): Promise<void> {
 }
 let lastFine = ''
 let ahead = ''
+// Who is who was found for a stretch of a shot: what is on show is put together again with each one's own colour.
+setOnCast(() => { lastFine = ''; const e = engines.get(front); if (e) look(e) })
 
 /** Whether a frame can be put on show now, in any version (`rel`: counted from the clip's first; unset:
  *  the one at the playhead). A changed look keeps its last picture up until the new one is made. */

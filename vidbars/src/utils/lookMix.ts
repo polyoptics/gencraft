@@ -26,6 +26,7 @@ import { loadImage } from './fx/chain'
 import { cardFaceSize, createMediaCard } from './cardGrid'
 import { markNew } from './newCards'
 import { diskFileUrl } from './diskUrl'
+import { CAST_MOST, type CastMember } from './fx/aiEffects'
 import type { LookRenderJob, LookRenderStatus } from '../types/desktop'
 
 export type MixShots = NonNullable<FreeNodeData['lookMix']>['shots']
@@ -332,10 +333,23 @@ export function shotSource(c: DockedClip): ShotSource {
     ...(c.gif ? { gif: true } : {}),
   }
 }
+/** A look's effects with the film's characters on its Line mix: each one's outline in their own colour. */
+export function withCast(items: ChainItem[], cast: CastMember[] | undefined): ChainItem[] {
+  const on = (cast ?? []).filter(c => c.words.trim())
+  return on.length ? items.map(x => (x.kind === 'effect' && x.effect === 'linemix' ? { ...x, cast: on } : x)) : items
+}
+/** Set the film's characters and their colours. No undo step of its own. */
+export function setCast(nodeId: string, cast: CastMember[]): void {
+  const node = useFreeNodeStore.getState().nodes[nodeId]
+  if (!node) return
+  const mix = { ...node.lookMix, shots: node.lookMix?.shots ?? {}, cast: cast.slice(0, CAST_MOST) }
+  if (!cast.length) delete (mix as { cast?: unknown }).cast
+  useFreeNodeStore.getState().updateFreeNode(nodeId, { lookMix: mix })
+}
 /** The chain a shot plays: itself through the look it wears, with its own settings. */
 export function shotItems(nodeId: string, c: DockedClip, styles: ProjectGroup[]): ChainItem[] {
-  const shots = useFreeNodeStore.getState().nodes[nodeId]?.lookMix?.shots ?? {}
-  return [shotSource(c), ...shotLookItems(shots, styles, c.key)]
+  const mix = useFreeNodeStore.getState().nodes[nodeId]?.lookMix
+  return [shotSource(c), ...withCast(shotLookItems(mix?.shots ?? {}, styles, c.key), mix?.cast)]
 }
 /** Draw these moving shots' frames ahead through their looks (keys null: all
  *  docked), in the order given, one after another; off stops it. */

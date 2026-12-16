@@ -34,7 +34,9 @@ export type ChainItem =
       inputs?: { id: string; effect: EffectKind; params?: Record<string, number>; text?: string; off?: boolean; solo?: boolean }[]
       /** A Combine card: the loop strip's look rows (utils/rail RailData.rows),
        *  each a chain of effects run on the same picture. */
-      rows?: Extract<ChainItem, { kind: 'effect' }>[][] }
+      rows?: Extract<ChainItem, { kind: 'effect' }>[][]
+      /** A Line mix in the look mixer: the film's characters and their outline colours (utils/lookMix). */
+      cast?: import('./aiEffects').CastMember[] }
 
 export interface ChainPlan {
   sources: Extract<ChainItem, { kind: 'source' }>[]

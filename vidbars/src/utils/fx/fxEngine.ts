@@ -254,7 +254,8 @@ const FRAG: Record<string, string> = {
   // white.
   lineComp: `
     uniform sampler2D src; uniform sampler2D under; uniform sampler2D sil; uniform sampler2D ink;
-    uniform sampler2D pap; uniform sampler2D pen;
+    uniform sampler2D pap; uniform sampler2D pen; uniform sampler2D who; uniform float whoK;
+    uniform vec3 who0; uniform vec3 who1; uniform vec3 who2; uniform vec3 who3;
     uniform vec3 inkC; uniform vec3 papC; uniform vec3 hue; uniform vec3 graph; uniform float cs; uniform float show;
     uniform float strength; uniform float outlineK; uniform float insideK; uniform float pencilK; uniform float inkK; uniform float curve;
     uniform float dark; uniform float tintAmt; uniform float tintValue; uniform float light;
@@ -270,11 +271,26 @@ const FRAG: Record<string, string> = {
         ic = mix(ic, deep, tintAmt);
       }
       vec3 c = show < 0.5 ? texture(src, uv).rgb : vec3(1.0);
-      if (show < 0.5 || show > 2.5) c = c * (1.0 - q) + q * ((1.0 - cs) * graph + cs * c * hue);
+      vec3 pc = hue;
+      if (whoK > 0.5) { vec4 w = texture(who, uv); pc = hue * max(0.0, 1.0 - dot(w, vec4(1.0))) + who0 * w.r + who1 * w.g + who2 * w.b + who3 * w.a; }
+      if (show < 0.5 || show > 2.5) c = c * (1.0 - q) + q * ((1.0 - cs) * graph + cs * c * pc);
       if (show < 0.5) c = mix(c, papC, p);
       if (show < 0.5 || (show > 1.5 && show < 2.5)) c = mix(c, ic, a);
       if (show < 1.5) c = mix(c, ic, s);
       o = vec4(c, 1.0);
+    }`,
+
+  // Characters' mattes into one picture, a channel each, and from that and its blurs whose place each place is: their
+  // own body first, then the nearest of them. Far from all of them: nobody's.
+  whoPack: `
+    uniform sampler2D m0; uniform sampler2D m1; uniform sampler2D m2; uniform sampler2D m3;
+    void main() { o = vec4(texture(m0, uv).r, texture(m1, uv).r, texture(m2, uv).r, texture(m3, uv).r); }`,
+  whoNear: `
+    uniform sampler2D src; uniform sampler2D near; uniform sampler2D far;
+    void main() {
+      vec4 w = texture(src, uv) + 0.05 * texture(near, uv) + 0.002 * texture(far, uv);
+      float t = dot(w, vec4(1.0));
+      o = t > 1e-6 ? w / t * smoothstep(1e-6, 2e-5, t) : vec4(0.0);
     }`,
 
   // The outline made thicker or thinner from its drawn alpha (no new drawing). how 0: the least (thinner) and 1: the

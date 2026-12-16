@@ -8,7 +8,7 @@ import type { DockedClip } from '../../utils/filmShots'
 import { CanvasMirror } from '../UI/CanvasMirror'
 import { EFFECTS, effectParams, hexOf, knownKind, type ParamDef } from '../../utils/fx/effects'
 import { runChain, type ChainItem } from '../../utils/fx/chain'
-import { dialRedraws, useAuxStore } from '../../utils/fx/aiEffects'
+import { CAST_MOST, dialRedraws, useAuxStore, type CastMember } from '../../utils/fx/aiEffects'
 import { MOTION_SIDE, clipStill, figureSpread, motionAttach, motionFrameAt, motionHolds, motionPlay, motionRange, motionRest, motionSeek, motionStale, setStillAt, useClipMotion, useStillAt } from '../../utils/fx/clipMotion'
 import { makeClip } from '../../utils/fx/clipRun'
 import { saveCanvasImage } from '../../utils/saveImage'
@@ -19,7 +19,7 @@ import { styleEffects, styleOf, tweakedItems } from '../../utils/styleCard'
 import { deckGifShots, makeDeckMovie } from '../../utils/makeGif'
 import { LookChips } from './LookChips'
 import { LookSetups } from './LookSetups'
-import { type MixView, copyShotTo, keepForShots, sameChange, shotChanged, shotUndecided, writeMix, clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak,
+import { setCast, withCast, type MixView, copyShotTo, keepForShots, sameChange, shotChanged, shotUndecided, writeMix, clearShots, drawAhead, giveLook as giveLookTo, mixerHands, resetShotParam, saveShotAsNewLook, saveShotToStyle, setShotTweak,
   canRender, renderFirst, renderOpen, startRender, stopRender, useLookRender } from '../../utils/lookMix'
 
 /** The LOOK MIXER (Brian 2026-11-13: "a general mix-all tool, centered
@@ -224,6 +224,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
   const selected = sel.size ? sel : new Set(clip ? [clip.key] : [])
 
   // ── Which look a shot wears, and the chain it plays ──
+  const cast = useFreeNodeStore(s => s.nodes[nodeId]?.lookMix?.cast)
   const styleFor = (c: DockedClip): ProjectGroup | null => {
     const want = shots[c.key]?.style
     return styles.find(g => g.id === want) ?? styles[0] ?? null
@@ -231,7 +232,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
   const itemsFor = (c: DockedClip): ChainItem[] => {
     const g = styleFor(c)
     const look = styleOf(g ?? undefined)
-    return [sourceOf(c), ...(look ? tweakedItems(look.items, shots[c.key]?.tweaks) : [])]
+    return [sourceOf(c), ...(look ? withCast(tweakedItems(look.items, shots[c.key]?.tweaks), cast) : [])]
   }
   const current = clip ? styleFor(clip) : null
   const currentItems = clip ? itemsFor(clip) : null
@@ -659,7 +660,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
   const src0 = useMemo(() => (clip ? sourceOf(clip) : null), [clip])
   const bStyle = styles.find(g => g.id === lookB) ?? null
   const bLook = styleOf((bStyle ?? current) ?? undefined)
-  const bItems: ChainItem[] | null = src0 && bLook ? [src0, ...bLook.items] : null
+  const bItems: ChainItem[] | null = src0 && bLook ? [src0, ...withCast(bLook.items, cast)] : null
   const sameB = !bItems || itemsSig === JSON.stringify(bItems)
   const segOf = (list: ChainItem[]): ChainItem | null => {
     for (const it of list) {
@@ -1169,6 +1170,7 @@ export function LookMixer({ nodeId, clips, styles, fit, width, W, H }: {
                   ? <Swatch key={`${r.id}|${p.key}`} {...line} onChange={v => { setShowB(false); setShotTweak(nodeId, selected, r.id, { params: p.key === 'ink_colour' && vals.tint > 0 ? { ink_colour: v, tint: 0 } : { [p.key]: v } }) }} />
                   : <Slider key={`${r.id}|${p.key}`} {...line} onChange={v => setTweak(r.id, { key: p.key, v })} />
               })}
+              {g.title === 'Outline colour' && <CastRows cast={cast ?? []} onStart={checkpoint} onChange={c => { setShowB(false); setCast(nodeId, c) }} />}
             </div>
           ))}
           {rows.map(r => {
@@ -1219,6 +1221,53 @@ function downsized(src: HTMLCanvasElement, side: number): string | null {
 const idleWhy = (kind: string, key: string, rows: { effect: string; off?: boolean }[]): string => {
   const need = kind === 'linemix' ? 'filmline' : kind !== 'shademix' ? '' : key.startsWith('hatch') ? 'formhatch' : key.startsWith('bg') ? 'bghatch' : key === 'stipple' ? 'stipple' : key === 'halftone' ? 'halftoneshade' : ''
   return need && !rows.some(r => r.effect === need && !r.off) ? `no ${EFFECTS[knownKind(need as never)].label} in this look` : ''
+}
+
+/** The film's characters: each one's pencil outline in a colour of their own, in every shot and every look. Their name
+ *  opens how they are found. */
+const CastRows: React.FC<{ cast: CastMember[]; onStart: () => void; onChange: (c: CastMember[]) => void }> = ({ cast, onStart, onChange }) => {
+  const [open, setOpen] = useState<string | null>(null)
+  const [draft, setDraft] = useState({ name: '', words: '' })
+  const field: React.CSSProperties = { width: '100%', height: 22, boxSizing: 'border-box', background: C.bg, color: C.text, border: `1px solid ${C.line}`, borderRadius: 3, padding: '0 6px', fontFamily: 'inherit', fontSize: 12 }
+  const toggle = (c: CastMember | null) => { const id = c?.id ?? 'new'; if (open === id) { setOpen(null); return } setOpen(id); setDraft({ name: c?.name ?? '', words: c?.words ?? '' }) }
+  const keep = () => {
+    const name = draft.name.trim(), words = draft.words.trim()
+    if (!name || !words) return
+    onStart()
+    onChange(open === 'new' ? [...cast, { id: `cast-${Date.now().toString(36)}`, name, words, colour: 0xc8402a }] : cast.map(c => (c.id === open ? { ...c, name, words } : c)))
+    setOpen(null)
+  }
+  const form = (c: CastMember | null) => (
+    <form onSubmit={e => { e.preventDefault(); keep() }} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') setOpen(null) }} style={{ display: 'grid', gap: 4, padding: '2px 0 6px', breakInside: 'avoid' }}>
+      <input autoFocus placeholder="Name" value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} style={field} />
+      <input placeholder="How to find them: red mask" value={draft.words} onChange={e => setDraft({ ...draft, words: e.target.value })} style={field} />
+      <span style={{ display: 'flex', gap: 6 }}>
+        <button type="submit" style={{ ...btn, fontSize: 12 }}>Save</button>
+        {c && <button type="button" style={{ ...btn, fontSize: 12 }} onClick={() => { onStart(); onChange(cast.filter(x => x.id !== c.id)); setOpen(null) }}>Remove</button>}
+      </span>
+    </form>
+  )
+  return (
+    <div data-look-mixer-cast>
+      {cast.map(c => (
+        <div key={c.id} style={{ breakInside: 'avoid' }}>
+          <div data-look-mixer-param={c.name} style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr) 14px', gap: '0 6px', alignItems: 'center', minHeight: 24, fontSize: 12 }}>
+            <span onClick={() => toggle(c)} title={`Found as "${c.words}". Click to change`} style={{ cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.name}</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input type="color" value={`#${hexOf(c.colour)}`} onPointerDown={onStart} onChange={e => onChange(cast.map(x => (x.id === c.id ? { ...x, colour: parseInt(e.target.value.slice(1), 16) } : x)))}
+                style={{ width: 56, height: 20, padding: 0, border: `1px solid ${C.line}`, borderRadius: 3, background: 'none', cursor: 'pointer' }} />
+              <span style={{ color: C.dim }}>every shot</span>
+            </span>
+            <span />
+          </div>
+          {open === c.id && form(c)}
+        </div>
+      ))}
+      {open === 'new' ? form(null) : cast.length < CAST_MOST && (
+        <button data-look-mixer-cast-add title="Give a character an outline colour of their own, in every shot" onClick={() => toggle(null)} style={{ ...btn, fontSize: 12, margin: '2px 0 4px' }}>+ Character colour</button>
+      )}
+    </div>
+  )
 }
 
 /** A colour setting: a swatch that opens the colour picker. */

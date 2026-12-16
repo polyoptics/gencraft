@@ -137,6 +137,8 @@ export interface FreeNodeData {
     drawAll?: boolean
     /** How the looks stand in the mixer's row: their order, the ones under "more looks", their colours (by Style card). */
     looks?: { order?: string[]; away?: string[]; colours?: Record<string, string> }
+    /** The film's characters, each with an outline colour of their own in every shot and look. */
+    cast?: import('../utils/fx/aiEffects').CastMember[]
     /** The setup in use (the look of every shot, under a name); `shots` is it. */
     setup?: string
     /** The other setups, as they were left (utils/lookMix openSetup). */

@@ -19,7 +19,7 @@
 // step on the strip, else "person".
 
 import { create } from 'zustand'
-import type { FxEngine, Tex } from './fxEngine'
+import type { FxEngine, FxSource, Tex } from './fxEngine'
 import type { EffectKind, AuxKind } from './effects'
 import { diskFileUrl } from '../diskUrl'
 
@@ -30,6 +30,23 @@ export interface AuxStep {
   inputs?: { id: string; effect: EffectKind; params?: Record<string, number>; text?: string }[]
   /** A Combine card: the look rows it lays over its picture. */
   rows?: AuxStep[][]
+  /** A Line mix in the look mixer: the film's characters, each with an outline colour of their own. */
+  cast?: CastMember[]
+}
+
+/** A character with a pencil colour of their own (the film mixer's "poktnife pencil", "hybrid pencil"): who to find,
+ *  in words SAM 3 understands ("red mask": what sets the head apart tells people apart best), and the colour (0xRRGGBB). */
+export interface CastMember { id: string; name: string; words: string; colour: number }
+/** At most this many have a colour of their own in one film (one channel each). */
+export const CAST_MOST = 4
+/** What finds them: everybody (`_cast`), and each one's words to tell who is who (sam3_server.py one_each). */
+export const castObjects = (cast: CastMember[]): Record<string, string[]> => ({
+  _cast: ['person'],
+  ...Object.fromEntries(cast.slice(0, CAST_MOST).map((c, i) => [`c${i}`, c.words.split(/[,;\n]/).map(x => x.trim()).filter(Boolean)] as const).filter(([, w]) => w.length)),
+})
+const castAt = (steps: AuxStep[], i: number): CastMember[] => {
+  for (let j = i + 1; j < steps.length && steps[j].effect !== 'filmline'; j++) if (steps[j].effect === 'linemix' && steps[j].cast?.some(c => c.words.trim())) return steps[j].cast!
+  return []
 }
 
 /** A Segment card's text: one thing per line, "name: phrase, phrase".
@@ -52,6 +69,38 @@ export const LINE_SIDE = 1400
 /** The film outline's sliders that are the drawing's own dials (sent to the
  *  tool); its other sliders only change how the layers are shown. */
 export const LINE_DIALS = ['contour_w', 'detail', 'interior_w', 'rough', 'rough_opacity', 'wobble', 'dry', 'breaks', 'restroke', 'seed', 'boil']
+const whoIsWho = (cast: CastMember[], src: string): Req[] => {
+  if (!cast.length) return []
+  const objects = castObjects(cast)
+  return [{ key: `who|${src}|${JSON.stringify(objects)}`, what: 'characters', optional: true, job: { op: 'segment', objects, engine: 'sam3' } }]
+}
+/** One frame's mattes of the characters, by channel (c0, c1...), out of what the finder gave. */
+const whoFiles = (objects: Record<string, string[]> | undefined, j: number): Record<string, string> =>
+  Object.fromEntries(Object.entries(objects ?? {}).filter(([n]) => /^c\d$/.test(n)).map(([n, f]) => [n, f[j]]))
+/** The characters' mattes as one picture: whose outline each place is, softly, the nearest of them (the film mixer's
+ *  owner_weight). Small: it only says who. */
+export function castTex(e: FxEngine, imgs: Record<string, FxSource | null | undefined>): Tex | null {
+  const up = [0, 1, 2, 3].map(i => { const m = imgs[`c${i}`]; return m ? e.upload(m, 480) : null })
+  const like = up.find(t => t)
+  if (!like) return null
+  const none = e.pass('grade', e.target(4, 4), { src: like, exposure: -24, contrast: 1, saturation: 0, tint: [1, 1, 1], tintAmt: 0 })
+  const all = e.pass('whoPack', e.target(like.w, like.h), { m0: up[0] ?? none, m1: up[1] ?? none, m2: up[2] ?? none, m3: up[3] ?? none })
+  const blur = (from: Tex, s: number, times: number) => {
+    let cur = e.pass('copy', e.target(from.w, from.h, true), { src: from })
+    for (let i = 0; i < times; i++) {
+      const a = e.pass('blur', e.target(cur.w, cur.h, true), { src: cur, dir: [(s * (i + 1)) / cur.w, 0] })
+      e.release(cur)
+      cur = e.pass('blur', e.target(a.w, a.h, true), { src: a, dir: [0, (s * (i + 1)) / a.h] })
+      e.release(a)
+    }
+    return cur
+  }
+  const near = blur(all, 1, 2), far = blur(near, 4, 3)
+  const out = e.pass('whoNear', e.target(all.w, all.h), { src: all, near, far })
+  for (const t of [...up, none, all, near, far]) e.release(t)
+  return out
+}
+
 /** The hatch cards' sliders that are their look's own dials. */
 export const HATCH_DIALS: Partial<Record<EffectKind, string[]>> = {
   formhatch: ['spacing', 'weight', 'angle', 'wrap', 'tone1', 'dark_lum', 'default.cross', 'default.light', 'light_az', 'stroke_px', 'seed', 'boil'],
@@ -119,6 +168,8 @@ interface Req {
   segId?: string
   /** Asked only so that Segment card learns what it found (a drawing card's input). */
   quiet?: boolean
+  /** Who is who, for their outline colours: not a drawing. The picture shows without it until it is found. */
+  optional?: boolean
   job: { op: 'depth' | 'segment' | 'lines' | 'formhatch' | 'bghatch' | 'look'; look?: string; whole?: boolean; objects?: Record<string, string[]>; dials?: Record<string, number>; side?: number; engine?: Engine; scale?: ScaleSettings }
 }
 /** What finds the things a Segment card names: SAM 3 (descriptive phrases,
@@ -413,7 +464,7 @@ function requests(steps: AuxStep[], i: number, url: string): Req[] | null {
     const engine = engineFor(steps, i)
     const scale = objects ? scaleOf(segmentFor(steps, i)) : undefined
     return [{ key: `lines|${src}|${JSON.stringify(objects ?? null)}|${objects ? engine : 'whole'}|${JSON.stringify(dials)}|${JSON.stringify(scale)}|${drawSide}`, what: 'outline',
-      job: { op: 'lines', objects, whole: !objects, dials, side: drawSide, engine, scale } }, ...inputMask(steps, i, src)]
+      job: { op: 'lines', objects, whole: !objects, dials, side: drawSide, engine, scale } }, ...inputMask(steps, i, src), ...whoIsWho(castAt(steps, i), src)]
   }
   if (s.effect === 'linemix') {
     let j = i - 1
@@ -465,6 +516,7 @@ function ask(r: Req, img: HTMLImageElement, firm: boolean, owner: string): Promi
       const res = await run({ ...r.job, frames: [pictureOf(img)] })
       if (res.error) { console.warn(`[fx] ${r.what}:`, res.error, res.log); keep(r.key, { error: res.error }); return }
       if (r.job.op === 'depth') keep(r.key, { imgs: { depth: await decode(res.frames?.[0] as string | undefined) } })
+      else if (r.optional) keep(r.key, { imgs: Object.fromEntries(await Promise.all(Object.entries(whoFiles(res.objects as Record<string, string[]> | undefined, 0)).map(async ([n, u]) => [n, await decode(u)] as const))) })
       else if (r.job.op === 'segment') keep(r.key, { imgs: { mask: await decode(res.objects?.figure?.[0]) }, scales: (res as { scales?: Record<string, number> }).scales })
       else {
         // A drawing: its layers by name (lines: outline, inside, paper,
@@ -501,6 +553,7 @@ function askChunk(r: Req, stepId: string): Promise<void> {
       const scales = (res as { scales?: Record<string, number> }).scales
       for (let j = 0; j < c.count; j++) {
         const files: Record<string, string> = r.job.op === 'depth' ? { depth: res.frames?.[j] as string }
+          : r.optional ? whoFiles(res.objects as Record<string, string[]> | undefined, j)
           : r.job.op === 'segment' ? { mask: res.objects?.figure?.[j] as string }
           : (res.frames?.[j] ?? {}) as Record<string, string>
         chunkFiles.set(`${whole}#${j}`, { files, colors: res.colors as unknown as LineColors, scales })
@@ -588,7 +641,7 @@ export function drawingsOf(steps: AuxStep[]): string {
   const was = drawSide
   drawSide = 0
   try {
-    return steps.map((s, i) => (!isAuxKind(s.effect) && !s.inputs?.length ? '' : (requests(steps, i, '') ?? []).map(r => r.key).join(' '))).join('\n')
+    return steps.map((s, i) => (!isAuxKind(s.effect) && !s.inputs?.length ? '' : (requests(steps, i, '') ?? []).filter(r => !r.optional).map(r => r.key).join(' '))).join('\n')
   } finally { drawSide = was }
 }
 /** Whether moving this slider has the tools draw again (else it changes the picture at once). */
@@ -613,11 +666,11 @@ export const greyLayer = (op: string, name: string): boolean =>
 export const clipDrawSide = (natural: number, side: number): number => Math.max(LINE_SIDE, Math.min(side, natural, 4096))
 /** What a strip needs drawn, for compositing from held layers: per step as auxFor reads it, and each drawing once,
  *  with the slot (card and kind) it fills. The keys do not name a clip or a frame: whoever holds them does. */
-export function heldRequests(steps: AuxStep[], side: number): { reqs: Map<string, Req[] | null>; list: { key: string; slot: string; job: Req['job'] }[] } {
+export function heldRequests(steps: AuxStep[], side: number): { reqs: Map<string, Req[] | null>; list: { key: string; slot: string; optional?: boolean; job: Req['job'] }[] } {
   const was = drawSide
   drawSide = side
   try {
-    const reqs = new Map<string, Req[] | null>(), list = new Map<string, { key: string; slot: string; job: Req['job'] }>()
+    const reqs = new Map<string, Req[] | null>(), list = new Map<string, { key: string; slot: string; optional?: boolean; job: Req['job'] }>()
     for (let i = 0; i < steps.length; i++) {
       if (!isAuxKind(steps[i].effect) && !steps[i].inputs?.length) continue
       const rs = requests(steps, i, HELD_URL)
@@ -625,7 +678,7 @@ export function heldRequests(steps: AuxStep[], side: number): { reqs: Map<string
       // (A Segment card that cuts nothing out passes the picture on to the next card: its mask is not looked at.
       // At the end of a strip it IS the picture: the mixer's mask view.)
       if (steps[i].effect === 'segment' && i < steps.length - 1 && !(steps[i].params?.cut ?? 0)) continue
-      for (const r of rs ?? []) if (!r.quiet && !list.has(r.key)) list.set(r.key, { key: r.key, slot: `${steps[i].id}|${r.what}`, job: r.job })
+      for (const r of rs ?? []) if (!r.quiet && !list.has(r.key)) list.set(r.key, { key: r.key, slot: `${steps[i].id}|${r.what}`, ...(r.optional ? { optional: true } : {}), job: r.job })
     }
     return { reqs, list: [...list.values()] }
   } finally { drawSide = was }
@@ -645,6 +698,24 @@ export async function keptFiles(job: Req['job'], c: { id: string; start: number;
       : (res.frames?.[j] ?? {}) as Record<string, string>)
   }
   return { files, colors: res.colors as unknown as LineColors }
+}
+
+/** Who is who in a clip's chunk, per frame. Found when it is not kept yet (no drawing: the picture goes on showing
+ *  without it). Null when it could not be. */
+const finding = new Map<string, Promise<{ files: Record<string, string>[] } | null>>()
+export function findCast(job: Req['job'], c: { id: string; start: number; count: number }): Promise<{ files: Record<string, string>[] } | null> {
+  const k = `${c.id}|${c.start}|${c.count}|${JSON.stringify(job.objects)}`
+  let p = finding.get(k)
+  if (!p) {
+    const run = window.vidbarsDesktop?.sketchRun
+    p = !run ? Promise.resolve(null) : run({ ...job, frames: [], clip: c } as Parameters<typeof run>[0]).then(res => {
+      if (res.error) { console.warn('[fx] characters:', res.error); return null }
+      return { files: Array.from({ length: c.count }, (_, j) => whoFiles(res.objects as Record<string, string[]> | undefined, j)) }
+    }, () => null)
+    finding.set(k, p)
+    void p.then(r => { if (!r) window.setTimeout(() => finding.delete(k), 60_000); else finding.delete(k) })
+  }
+  return p
 }
 
 /** One frame's drawing made by itself, as a single picture: seconds, where the chunk it belongs to takes minutes.
@@ -722,6 +793,7 @@ export function auxFor(e: FxEngine, plan: AuxPlan, steps: AuxStep[], i: number, 
     const held = plan.held?.get(r.key)
     // Composited from held layers: what is not among them is left out, and nothing is asked for.
     if (plan.held && r.quiet) continue
+    if (plan.held && !held && r.optional) continue
     if (plan.held && !held) { releaseAux(e, aux); return null }
     let k: Kept | undefined = held ? { imgs: {}, colors: held.colors } : kept.get(r.key)
     if (held) { /* nothing to keep in order */ }
@@ -735,6 +807,7 @@ export function auxFor(e: FxEngine, plan: AuxPlan, steps: AuxStep[], i: number, 
       // (the picture never drops back to having none while a slider moves).
       const old = r.slot ? kept.get(lastShown.get(r.slot) ?? '') : undefined
       say(s.id, `Computing ${r.what}…`)
+      if (r.optional && (!old || 'error' in old)) continue
       if (!old || 'error' in old) { releaseAux(e, aux); return null }
       k = old
       pending = true
@@ -742,6 +815,12 @@ export function auxFor(e: FxEngine, plan: AuxPlan, steps: AuxStep[], i: number, 
     if (!k) return null
     if ('error' in k) { say(s.id, `${r.what[0].toUpperCase()}${r.what.slice(1)}: ${k.error}`, 'error'); releaseAux(e, aux); return null }
     const imgs = k.imgs
+    if (r.optional) {
+      const who = held ? held.tex.who : castTex(e, imgs)
+      if (who && aux.lines) { aux.lines.who = who; aux.lines.cast = castAt(steps, i).slice(0, CAST_MOST).map(c => c.colour) }
+      else if (who) e.release(who)
+      continue
+    }
     const tex = (n: string) => (held ? held.tex[n] ?? black(e, cur) : imgs[n] ? fit(e, imgs[n]!, cur) : black(e, cur))
     if (r.row !== undefined) { (aux.rowMasks ??= [])[r.row] = tex('mask'); continue }
     if (r.segId && k.scales) setSubjects(r.segId, k.scales)
@@ -781,7 +860,7 @@ export function releaseAux(e: FxEngine, aux: Aux | null) {
   if (!aux) return
   e.release(aux.depth)
   e.release(aux.mask)
-  if (aux.lines) for (const t of [aux.lines.outline, aux.lines.inside, aux.lines.paper, aux.lines.pencil]) e.release(t)
+  if (aux.lines) for (const t of [aux.lines.outline, aux.lines.inside, aux.lines.paper, aux.lines.pencil, aux.lines.who]) e.release(t)
   if (aux.hatch) for (const t of [aux.hatch.a, aux.hatch.k, aux.hatch.b, aux.hatch.h, aux.hatch.p]) e.release(t)
   if (aux.look) for (const l of aux.look.layers) { e.release(l.c); e.release(l.a) }
   if (aux.rowMasks) for (const m of aux.rowMasks) e.release(m)
@@ -795,7 +874,9 @@ export interface Aux {
   rowMasks?: (Tex | undefined)[]
   /** The mask's phrases are what a later drawing card (outline, hatch) finds. */
   namesForLines?: boolean
-  lines?: { outline: Tex; inside: Tex; paper: Tex; pencil: Tex; colors: LineColors; mix: Record<string, number> }
+  lines?: { outline: Tex; inside: Tex; paper: Tex; pencil: Tex; colors: LineColors; mix: Record<string, number>
+    /** Whose outline each place is (castTex), and each one's pencil colour. */
+    who?: Tex; cast?: number[] }
   /** A hatch look's layers: dark strokes (a alpha, k ink colour: multiply),
    *  light strokes (b, h: screen), the far pencil (p: multiply by `pencil`). */
   hatch?: { a: Tex; k: Tex; b: Tex; h: Tex; p: Tex; pencil: string; background: boolean; mix: Record<string, number> }

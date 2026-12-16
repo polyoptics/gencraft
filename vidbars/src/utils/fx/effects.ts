@@ -418,6 +418,7 @@ export const EFFECTS: Record<EffectKind, EffectDef> = {
         inkC: hexRgb((m.ink_colour ?? INK_DRAWN) === INK_DRAWN ? L.colors.ink : hexOf(m.ink_colour)), papC: hexRgb(L.colors.paper),
         hue: hexRgb((m.pencil_colour ?? PENCIL_DRAWN) === PENCIL_DRAWN ? L.colors.pencil : hexOf(m.pencil_colour)), graph: hexRgb(L.colors.graphite),
         cs: L.colors.pencil_tint, show: Math.round(p.show),
+        who: L.who ?? L.pencil, whoK: L.who ? 1 : 0, ...Object.fromEntries([0, 1, 2, 3].map(i => [`who${i}`, hexRgb(hexOf(L.cast?.[i] ?? m.pencil_colour ?? PENCIL_DRAWN))])),
         strength: m.strength, outlineK: m.outline ?? 1, insideK: m.inside ?? 1, pencilK: m.pencil, inkK: m.ink, curve: 1 / Math.max(0.25, m.weight),
         dark: m.dark, tintAmt: m.tint, tintValue: m.tint_value ?? 0.45, light: m.light,
       })
