@@ -35,6 +35,7 @@ Models: from_pretrained is cached here, so Depth Anything, Grounding DINO and SA
 import ast
 import contextlib
 import functools
+import gc
 import glob
 import hashlib
 import io
@@ -1215,7 +1216,6 @@ def op_look(req):
 
 def op_free(req):
     """Give back what the GPU holds between jobs (asked before a job is retried after running out of memory)."""
-    import gc
     gc.collect()
     torch = sys.modules.get("torch")
     if torch is not None and torch.cuda.is_available():
@@ -1260,6 +1260,9 @@ def main():
             for m in set(sys.modules) - before:
                 if os.path.normcase(str(getattr(sys.modules[m], "__file__", "") or "")).startswith(os.path.normcase(SKETCH)):
                     del sys.modules[m]
+            # A look runs inside its own globals, which its functions point back to: all its frames (tens of GB for a
+            # full-size stretch) stay until the collector comes by, and big arrays do not make it come. So: now.
+            gc.collect()
         sys.stderr.write(log.getvalue())
         reply.update(id=req.get("id"), log=log.getvalue()[-4000:], seconds=round(time.time() - t0, 2))
         OUT.write(json.dumps(reply) + "\n")
