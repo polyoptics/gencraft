@@ -33,7 +33,18 @@ const SERVER = process.env.VIDBARS_SKETCH_SERVER || path.join(__dirname, 'sketch
 // the film's tools): a second worker, used for finding things when present.
 const SAM3_PYTHON = process.env.VIDBARS_SAM3_PYTHON || venvPython(path.join(path.dirname(POKT), '.sam3-venv'))
 const SAM3_SERVER = path.join(__dirname, 'sam3_server.py')
-const HOME = process.env.VIDBARS_SKETCH_HOME || path.join(os.tmpdir(), 'vidbars-sketch')
+// Where the working files go (frames, mattes, drawn layers: tens of GB a film). The system's temp folder unless this
+// machine names another: one line in %APPDATA%\VidBars\sketch-home.txt, a folder on a drive with room. A folder that
+// cannot be made (the drive is not there) falls back to temp, so nothing is ever written to a wrong place.
+function sketchHome() {
+  if (process.env.VIDBARS_SKETCH_HOME) return process.env.VIDBARS_SKETCH_HOME
+  try {
+    const said = fs.readFileSync(path.join(process.env.APPDATA || os.homedir(), 'VidBars', 'sketch-home.txt'), 'utf8').trim()
+    if (said && path.isAbsolute(said)) { fs.mkdirSync(said, { recursive: true }); return said }
+  } catch { /* none named, or it cannot be reached */ }
+  return path.join(os.tmpdir(), 'vidbars-sketch')
+}
+const HOME = sketchHome()
 const OPS = new Set(['depth', 'segment', 'lines', 'formhatch', 'bghatch', 'look'])
 // The looks that draw on the subject (and so need what Segment finds); the
 // background ones use it only when a Segment card names something.
